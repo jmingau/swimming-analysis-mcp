@@ -1,0 +1,7 @@
+[project]
+name = "swimming-analysis-mcp-servers"
+version = "0.1.0"
+description = "个人游泳数据分析智能体-MCP Servers"
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = []
