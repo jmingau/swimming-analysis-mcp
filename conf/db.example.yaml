@@ -1,0 +1,32 @@
+# Database Configuration Template
+# Copy this file to db.yaml and update with your settings
+
+# Development configuration (SQLite)
+development:
+  driver: sqlite
+  uri: sqlite:///data/swimming_db.db
+  schemas: null
+  pool_size: 5
+  max_overflow: 10
+  pool_pre_ping: true
+  echo: false  # Set to true for SQL debugging
+
+# Testing configuration
+testing:
+  driver: sqlite
+  uri: sqlite:///:memory:
+  schemas: null
+  echo: false
+
+# Production configuration (PostgreSQL)
+production:
+  driver: postgresql
+  uri: postgresql+psycopg2://username:password@localhost:5432/swimming_db
+  schemas:
+    raw_data: raw_data
+    processed_data: processed_data
+    analysis_data: analysis_data
+  pool_size: 20
+  max_overflow: 40
+  pool_pre_ping: true
+  echo: false

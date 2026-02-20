@@ -1,7 +1,96 @@
 [project]
-name = "swimming-analysis-mcp-servers"
+name = "swimming-analysis-mcp"
 version = "0.1.0"
+authors = [
+  { name = "Ming Au", email = "insectau@163.com" }
+]
 description = "个人游泳数据分析智能体-MCP Servers"
 readme = "README.md"
 requires-python = ">=3.13"
-dependencies = []
+dependencies = [
+    "click>=8.3.1",
+    "python-dotenv>=1.2.1",
+    "pyyaml>=6.0.3",
+    "sqlalchemy>=2.0.46",
+]
+
+[project.optional-dependencies]
+# 数据库支持（按需安装）
+postgres = [
+    "psycopg2-binary>=2.9.11",
+]
+mysql = [
+    "pymysql>=1.1.2",
+]
+
+# 开发环境
+dev = [
+    "ipython>=8.31.0",
+    "pytest>=9.0.2",
+    "pytest-asyncio>=0.24.0",
+    "pytest-cov>=6.0.0",
+    "black>=24.0.0",
+    "ruff>=0.8.0",
+    "mypy>=1.13.0",
+]
+
+# 测试环境（可以独立于开发环境）
+test = [
+    "pytest>=9.0.2",
+    "pytest-asyncio>=0.24.0",
+    "pytest-cov>=6.0.0",
+]
+
+# 代码质量检查
+lint = [
+    "black>=24.0.0",
+    "ruff>=0.8.0",
+    "mypy>=1.13.0",
+]
+
+# 文档（未来扩展）
+docs = [
+    "mkdocs>=1.5.0",
+    "mkdocs-material>=9.0.0",
+]
+
+[project.scripts]
+swim-mcp = "swim_mcp.cli.commands:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/swim_mcp"]
+
+[tool.hatch.build]
+include = [
+    "src/swim_mcp/**/*.py",
+    "src/swim_mcp/**/*.sql",
+    "src/swim_mcp/**/*.csv",
+    "src/swim_mcp/**/README.md",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = [
+    "--verbose",
+    "--cov=swim_mcp",
+    "--cov-report=term-missing",
+]
+
+[tool.black]
+line-length = 100
+target-version = ['py313']
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I"]
+ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+"__init__.py" = ["F401"]
