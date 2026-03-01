@@ -1,26 +1,13 @@
 # scripts/load_fixture.py
 #!/usr/bin/env python
 """Load fixture data into database"""
-import sys
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
-
+import sys, os
 import click
 from swim_mcp.db import get_db_manager
-from swim_mcp.db.fixtures import load_all_fixtures, load_fixture
-from swim_mcp.db.models.processed_data import (
-    DimHeartRateZones,
-    DimSwimStyles,
-    DimTrainingTypes,
-)
+from swim_mcp.db.fixtures import load_all_fixtures, load_fixture, FIXTURES
+from dotenv import load_dotenv
 
-
-FIXTURES = {
-    'dim_heart_rate_zones': DimHeartRateZones,
-    'dim_swim_styles': DimSwimStyles,
-    'dim_training_types': DimTrainingTypes,
-}
+load_dotenv()
 
 
 @click.command()
@@ -29,10 +16,10 @@ FIXTURES = {
 @click.option('--all', 'load_all', is_flag=True, help='Load all fixtures')
 def main(fixture_name, clear, load_all):
     """Load fixture data into database"""
-    
+    config_path = os.getenv("DB_CONFIG_FILE")
     db_manager = get_db_manager(
-        config_path="conf/db.yaml",
-        environment="development"
+        config_path=config_path,
+        environment=os.getenv("APP_ENV", "development")
     )
     
     with db_manager.get_session() as session:
@@ -45,19 +32,20 @@ def main(fixture_name, clear, load_all):
                 click.echo(f"  {name}: {count} records")
         
         elif fixture_name:
-            if fixture_name not in FIXTURES:
+            fixtures = dict(FIXTURES)
+            if fixture_name not in fixtures:
                 click.echo(f"Error: Unknown fixture '{fixture_name}'", err=True)
-                click.echo(f"Available: {', '.join(FIXTURES.keys())}")
+                click.echo(f"Available: {', '.join(fixtures.keys())}")
                 sys.exit(1)
             
-            model_class = FIXTURES[fixture_name]
+            model_class = fixtures[fixture_name]
             count = load_fixture(session, model_class, fixture_name, clear_existing=clear)
             
             click.echo(f"✓ Loaded {count} records into {fixture_name}")
         
         else:
             click.echo("Please specify a fixture name or use --all")
-            click.echo(f"Available fixtures: {', '.join(FIXTURES.keys())}")
+            click.echo(f"Available fixtures: {', '.join(dict(FIXTURES).keys())}")
             sys.exit(1)
 
 

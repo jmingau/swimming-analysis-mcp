@@ -21,12 +21,44 @@ testing:
 # Production configuration (PostgreSQL)
 production:
   driver: postgresql
-  uri: postgresql+psycopg2://username:password@localhost:5432/swimming_db
-  schemas:
-    raw_data: raw_data
-    processed_data: processed_data
-    analysis_data: analysis_data
   pool_size: 20
   max_overflow: 40
   pool_pre_ping: true
   echo: false
+  schemas:
+    raw_data: raw_data
+    processed_data: processed_data
+    analysis_data: analysis_data
+
+  # Shared SSL config — all engines inherit this unless they override
+  ssl:
+    enabled: true
+    ca_cert: /etc/ssl/certs/ca.pem
+    verify: true
+    # client_cert/client_key only needed if DB requires mutual TLS (mTLS)
+    # client_cert: /etc/ssl/certs/client-cert.pem
+    # client_key: /etc/ssl/private/client-key.pem
+
+  engines:
+    writer:
+      uri: postgresql+psycopg2://writer:secret@db.prod:5432/swimming_db
+      role: write
+      # inherits shared ssl block above
+
+    reader:
+      uri: postgresql+psycopg2://reader:secret@replica.prod:5432/swimming_db
+      role: read
+      pool_size: 40
+      max_overflow: 80
+      # inherits shared ssl block above
+
+    analyst:
+      uri: postgresql+psycopg2://analyst:secret@replica.prod:5432/swimming_db
+      role: read
+      # Override ssl just for this engine — e.g. uses its own client cert (mTLS)
+      ssl:
+        enabled: true
+        ca_cert: /etc/ssl/certs/ca.pem
+        client_cert: /etc/ssl/certs/analyst-cert.pem
+        client_key: /etc/ssl/private/analyst-key.pem
+        verify: true

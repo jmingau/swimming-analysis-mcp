@@ -3,19 +3,8 @@ Base classes for database models
 Provides schema-aware base classes with conditional schema support
 """
 from sqlalchemy.orm import DeclarativeBase
-from typing import Tuple, Dict, Any
-import sys
-
-# Import config at module level to avoid circular imports
-if 'swim_mcp.db.config' in sys.modules:
-    from swim_mcp.db.config import get_db_config
-else:
-    # Fallback for cases where config isn't loaded yet
-    def get_db_config():
-        class MockConfig:
-            def get_schema(self, schema_type):
-                return None
-        return MockConfig()
+from typing import Tuple, Dict
+from ..config import get_db_config
 
 
 class Base(DeclarativeBase):

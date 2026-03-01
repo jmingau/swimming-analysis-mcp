@@ -5,12 +5,27 @@ Handles loading seed data from CSV files
 """
 import csv
 from pathlib import Path
-from typing import Optional, List, Dict, Any
+from typing import List, Dict, Any
 from sqlalchemy.orm import Session
+from sqlalchemy import insert
+from swim_mcp.db.models.processed_data import (
+    DimHeartRateZones,
+    DimSwimStyles,
+    DimTrainingTypes,
+    DimSwimCombinations,
+    DimPools
+)
+from datetime import datetime
 import logging
 
 logger = logging.getLogger(__name__)
-
+FIXTURES = [
+    ('dim_heart_rate_zones', DimHeartRateZones),
+    ('dim_swim_styles', DimSwimStyles),
+    ('dim_training_types', DimTrainingTypes),
+    ('dim_swim_combinations', DimSwimCombinations),
+    ('dim_pools', DimPools)
+]
 
 def get_fixtures_dir() -> Path:
     """Get path to fixtures directory"""
@@ -54,6 +69,8 @@ def read_fixture_csv(fixture_name: str) -> List[Dict[str, Any]]:
         for row in reader:
             # Convert empty strings to None
             cleaned_row = {k: (v if v != '' else None) for k, v in row.items()}
+            if 'created_at' in cleaned_row:
+                del cleaned_row['created_at']
             data.append(cleaned_row)
     
     return data
@@ -86,21 +103,21 @@ def load_fixture(
     
     # Read CSV data
     data = read_fixture_csv(fixture_name)
+    if not data:
+        logger.warning(f"No data found for {fixture_name}")
+        return 0
     
     # Insert records
-    inserted = 0
-    for row in data:
-        try:
-            record = model_class(**row)
-            session.add(record)
-            inserted += 1
-        except Exception as e:
-            logger.error(f"Error inserting row {row}: {e}")
-            raise
+    try:
+        session.execute(insert(model_class), data)
+        session.commit()
+        inserted = len(data)
+    except Exception as e:
+        session.rollback()
+        logger.error(f"Error inserting: {e}")
+        raise
     
-    session.commit()
-    logger.info(f"Inserted {inserted} records into {model_class.__tablename__}")
-    
+    logger.info(f"Inserted {inserted} records into {model_class.__tablename__}")  
     return inserted
 
 
@@ -115,20 +132,8 @@ def load_all_fixtures(session: Session, clear_existing: bool = False) -> Dict[st
     Returns:
         Dictionary of fixture_name: records_inserted
     """
-    from swim_mcp.db.models.processed_data import (
-        DimHeartRateZones,
-        DimSwimStyles,
-        DimTrainingTypes,
-    )
-    
-    fixtures = [
-        ('dim_heart_rate_zones', DimHeartRateZones),
-        ('dim_swim_styles', DimSwimStyles),
-        ('dim_training_types', DimTrainingTypes),
-    ]
-    
     results = {}
-    for fixture_name, model_class in fixtures:
+    for fixture_name, model_class in FIXTURES:
         try:
             count = load_fixture(session, model_class, fixture_name, clear_existing)
             results[fixture_name] = count
@@ -142,10 +147,67 @@ def load_all_fixtures(session: Session, clear_existing: bool = False) -> Dict[st
     return results
 
 
+def export_all_fixtures(session: Session) -> int:
+    """
+    Export all fixture data to CSV files
+    
+    Args:
+        session: SQLAlchemy session
+    """
+    total = 0
+    for fixture_name, model_class in FIXTURES:
+        try:
+            count = export_to_csv(session, model_class, fixture_name)
+            total += count
+        except Exception as e:
+            logger.error(f"Error exporting {fixture_name}: {e}")
+
+    return total
+
+
+def export_to_csv(session, model_class, filename):
+    """Export model data to CSV"""
+    records = session.query(model_class).all()
+    
+    if not records:
+        logger.warning(f"No records found for {filename}")
+        return 0
+    
+    fixtures_dir = get_fixtures_dir()
+    csv_path = fixtures_dir / f"{filename}.csv"
+    
+    # Get column names from model
+    columns = [col.name for col in model_class.__table__.columns]
+    
+    # Archive old file if exists
+    if csv_path.exists():
+        archive_dir = fixtures_dir / 'archived'
+        archive_dir.mkdir(exist_ok=True)
+        
+        timestamp = datetime.now().strftime('%Y%m%d')
+        archive_path = archive_dir / f"{filename}_{timestamp}.csv"
+        
+        csv_path.rename(archive_path)
+        logger.info(f"Archived old file to: {archive_path.name}")
+    
+    # Write new CSV
+    with open(csv_path, 'w', newline='', encoding='utf-8') as f:
+        writer = csv.DictWriter(f, fieldnames=columns)
+        writer.writeheader()
+        
+        for record in records:
+            row = {col: getattr(record, col) for col in columns}
+            writer.writerow(row)
+    
+    logger.info(f"Exported {len(records)} records to {filename}.csv")
+    return len(records)
+
+
 __all__ = [
     'get_fixtures_dir',
     'get_fixture_path',
     'read_fixture_csv',
     'load_fixture',
     'load_all_fixtures',
+    'export_all_fixtures',
 ]

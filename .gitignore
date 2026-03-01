@@ -16,12 +16,17 @@ htmlcov/
 
 # Environment & Config
 .env
+.env.testing
+.env.ci
+.env.staging
+.env.local
 conf/*.yaml
 conf/*.yml
 conf/*.json
 !conf/*.example.yaml
 !conf/*.example.yml
 !conf/*.template.yaml
+!conf/*.template.yml
 
 # Data files
 data/*

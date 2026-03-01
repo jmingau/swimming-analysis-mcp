@@ -41,6 +41,9 @@ pip install uv
 git clone git@github.com:jmingau/swimming-analysis-mcp.git
 cd swimming-analysis-mcp
 
+# 创建虚拟环境
+uv venv
+
 # 初始化项目（创建配置文件和目录）
 make setup
 
@@ -86,6 +89,9 @@ swimming-analysis-mcp/
 ├── src/swim_mcp/  # 源代码
 │   ├── db/        # 数据库模型和工具
 │   ├── services/  # 业务逻辑
+│   ├── servers/   # 数据模型
+│   ├── tools/     # 工具箱
+│   ├── cli/       # 命令行工具
 │   └── utils/     # 工具函数
 ├── tests/         # 测试文件
 └── scripts/       # 工具脚本

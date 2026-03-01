@@ -1,4 +1,4 @@
-.PHONY: help setup install sync test format clean run dev postgres mysql test-cov lint init-db reset-db seed-fixtures load-fixture load-all-fixtures export-fixtures init-db-full shell
+.PHONY: help setup install sync test format clean run dev postgres mysql test-cov lint init-db reset-db seed-fixtures load-fixture load-all-fixtures export-fixtures init-db-full
 
 help:
 	@echo "Personal Swimming Analysis MCP - Development Commands"
@@ -20,7 +20,7 @@ setup:
 	cp -n .env.example .env || true
 	cp -n conf/db.example.yaml conf/db.yaml || true
 	mkdir -p logs data/uploads data/temp
-	touch data/.gitkeep logs/.gitkeep
+	touch data/.gitkeep logs/.gitkeep docs/.gitkeep
 	@echo "✓ Project setup complete!"
 	@echo ""
 	@echo "Next steps:"
@@ -99,6 +99,3 @@ export-fixtures:
 # Complete database setup
 init-db-full: init-db seed-fixtures
 	@echo "✓ Database initialized and seeded!"
-
-shell:
-	uv run ipython

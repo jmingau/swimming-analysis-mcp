@@ -5,7 +5,7 @@ Contains dimension and fact tables for the processed_data schema
 from sqlalchemy import (
     Column, String, Integer, Float, Date, DateTime, Boolean, 
     SmallInteger, Interval, CheckConstraint, UniqueConstraint, 
-    ForeignKey, Index, Enum as SQLEnum, CHAR
+    Index, Enum as SQLEnum, CHAR
 )
 from sqlalchemy.sql import func
 from . import ProcessedData
@@ -13,6 +13,7 @@ from ..enums import (
     SeasonEnum, DifficultyEnum, PoolLengthEnum, SegmentTypeEnum,
     HeartZoneEnum, IntensityEnum, PurposeEnum
 )
+from datetime import date
 
 
 # ============================================
@@ -42,9 +43,39 @@ class DimDate(ProcessedData):
     day_of_week = Column(SmallInteger, nullable=False)
     weekday_name = Column(String(10), nullable=False)
     is_weekend = Column(Boolean, nullable=False)
-    season = Column(SQLEnum(SeasonEnum, native_enum=False))
+    season = Column(SQLEnum(SeasonEnum, native_enum=True, 
+                            values_callable=lambda e: [m.value for m in e]))
     training_phase = Column(String(20))
     created_at = Column(DateTime, default=func.current_timestamp())
+
+    @classmethod
+    def create_raw_data(cls, full_date: date) -> dict:
+        """Create date raw data by full date"""
+        _WEEKDAY_NAMES_ZH = {
+            1: "星期一", 2: "星期二", 3: "星期三",
+            4: "星期四", 5: "星期五", 6: "星期六", 7: "星期日",
+        }
+        _SEASON_NAMES_ZH = {
+            1: SeasonEnum.WINTER, 2: SeasonEnum.WINTER, 12: SeasonEnum.WINTER, 
+            3: SeasonEnum.SPRING, 4: SeasonEnum.SPRING, 5: SeasonEnum.SPRING,
+            6: SeasonEnum.SUMMER, 7: SeasonEnum.SUMMER, 8: SeasonEnum.SUMMER,
+            9: SeasonEnum.AUTUMN, 10: SeasonEnum.AUTUMN, 11: SeasonEnum.AUTUMN,
+        }
+        week_day = full_date.isoweekday()
+        month = full_date.month
+        return {
+            'full_date': full_date,
+            'year': full_date.year,
+            'quarter': (month - 1) // 3 + 1,
+            'month': month,
+            'month_name': full_date.strftime('%B'),
+            'week_of_year': full_date.isocalendar()[1],
+            'day_of_month': full_date.day,
+            'day_of_week': week_day,
+            'weekday_name': _WEEKDAY_NAMES_ZH[week_day],
+            'is_weekend': week_day in [6, 7],
+            'season': _SEASON_NAMES_ZH[month]
+        }
 
 
 class DimPools(ProcessedData):
@@ -89,7 +120,8 @@ class DimSwimStyles(ProcessedData):
     min_standard_heart_rate = Column(SmallInteger)
     max_standard_heart_rate = Column(SmallInteger)
     technical_description = Column(String(250))
-    difficulty_level = Column(SQLEnum(DifficultyEnum, native_enum=False))
+    difficulty_level = Column(SQLEnum(DifficultyEnum, native_enum=True,
+                                      values_callable=lambda e: [m.value for m in e]))
     created_at = Column(DateTime, default=func.current_timestamp())
 
 
@@ -102,9 +134,11 @@ class DimTrainingTypes(ProcessedData):
     
     training_type_id = Column(Integer, primary_key=True, autoincrement=True)
     training_type_name = Column(String(50), nullable=False)
-    training_purpose = Column(SQLEnum(PurposeEnum, native_enum=False))
+    training_purpose = Column(SQLEnum(PurposeEnum, native_enum=True,
+                                      values_callable=lambda e: [m.value for m in e]))
     standard_rest_time = Column(Interval)
-    intensity_level = Column(SQLEnum(IntensityEnum, native_enum=False))
+    intensity_level = Column(SQLEnum(IntensityEnum, native_enum=True,
+                                     values_callable=lambda e: [m.value for m in e]))
     target_heart_rate_range = Column(String(100))
     typical_distance_range = Column(String(100))
     description = Column(String(250))
@@ -117,7 +151,9 @@ class DimHeartRateZones(ProcessedData):
     __table_args__ = ProcessedData._get_table_args()
     
     zone_id = Column(Integer, primary_key=True, autoincrement=True)
-    zone_name = Column(SQLEnum(HeartZoneEnum, native_enum=False), nullable=False)
+    zone_name = Column(SQLEnum(HeartZoneEnum, native_enum=True,
+                               values_callable=lambda e: [m.value for m in e]), 
+                               nullable=False)
     heart_rate_min = Column(SmallInteger, default=0)
     heart_rate_max = Column(SmallInteger, default=999)
     description = Column(String(100))
@@ -162,7 +198,9 @@ class FactSwimTraining(ProcessedData):
     tss_seconds = Column(SmallInteger)
     epoc = Column(SmallInteger)
     pte = Column(Float)
-    pool_length = Column(SQLEnum(PoolLengthEnum, native_enum=False), nullable=False)
+    pool_length = Column(SQLEnum(PoolLengthEnum, native_enum=True,
+                                 values_callable=lambda e: [m.value for m in e]), 
+                                 nullable=False)
     created_at = Column(DateTime, default=func.current_timestamp())
     updated_at = Column(DateTime, default=func.current_timestamp(), onupdate=func.current_timestamp())
 
@@ -179,7 +217,8 @@ class FactSwimSegment(ProcessedData):
     segment_id = Column(Integer, primary_key=True, autoincrement=True)
     training_record_id = Column(CHAR(14), nullable=False)
     segment_number = Column(Integer, nullable=False)
-    segment_type = Column(SQLEnum(SegmentTypeEnum, native_enum=False))
+    segment_type = Column(SQLEnum(SegmentTypeEnum, native_enum=True,
+                                  values_callable=lambda e: [m.value for m in e]))
     segment_style_id = Column(String(20), nullable=False, default='0')
     segment_distance_meters = Column(SmallInteger, nullable=False)
     segment_duration_seconds = Column(Float, nullable=False)
@@ -201,7 +240,9 @@ class FactHeartRateZone(ProcessedData):
     
     zone_record_id = Column(Integer, primary_key=True, autoincrement=True)
     training_record_id = Column(CHAR(14), nullable=False)
-    heart_rate_zone_type = Column(SQLEnum(HeartZoneEnum, native_enum=False), nullable=False)
+    heart_rate_zone_type = Column(SQLEnum(HeartZoneEnum, native_enum=True,
+                                          values_callable=lambda e: [m.value for m in e]), 
+                                          nullable=False)
     zone_time_percentage = Column(SmallInteger, nullable=False)
     zone_cumulative_time_seconds = Column(SmallInteger, nullable=False)
     created_at = Column(DateTime, default=func.current_timestamp())

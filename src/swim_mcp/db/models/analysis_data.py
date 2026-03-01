@@ -4,7 +4,7 @@ Contains analytical and summary tables for the analysis_data schema
 """
 from sqlalchemy import (
     Column, String, Integer, Float, Date, DateTime, JSON,
-    Numeric, CheckConstraint, UniqueConstraint, Enum as SQLEnum
+    Numeric, UniqueConstraint, Enum as SQLEnum
 )
 from sqlalchemy.sql import func
 from . import AnalysisData
@@ -14,9 +14,6 @@ from ..enums import PoolLengthEnum, FeelingType, ProgressTrendType
 class AnaMonthlySummary(AnalysisData):
     """Monthly summary analysis"""
     __tablename__ = 'ana_monthly_summary'
-    __table_args__ = AnalysisData._get_table_args(
-        CheckConstraint('EXTRACT(day FROM month_date) = 1', name='valid_month_date'),
-    )
     
     month_id = Column(Integer, primary_key=True, autoincrement=True)
     month_date = Column(Date, nullable=False, unique=True)
@@ -66,15 +63,19 @@ class AnaPersonalBaselineMetrics(AnalysisData):
     metric_id = Column(Integer, primary_key=True, autoincrement=True)
     stroke = Column(String(20), nullable=False)
     distance = Column(Integer, nullable=False)
-    pool_length = Column(SQLEnum(PoolLengthEnum, native_enum=False), nullable=False)
+    pool_length = Column(SQLEnum(PoolLengthEnum, native_enum=True,
+                                 values_callable=lambda e: [m.value for m in e]),
+                                nullable=False)
     best_time_seconds = Column(Float)
     best_time_date = Column(Date)
     best_swolf_value = Column(Integer)
     best_heart_rate_efficiency = Column(Float)
     recent_performance_time = Column(Float)
     recent_performance_date = Column(Date)
-    recent_performance_feeling = Column(SQLEnum(FeelingType, native_enum=False))
-    progress_trend = Column(SQLEnum(ProgressTrendType, native_enum=False))
+    recent_performance_feeling = Column(SQLEnum(FeelingType, native_enum=True,
+                                                values_callable=lambda e: [m.value for m in e]))
+    progress_trend = Column(SQLEnum(ProgressTrendType, native_enum=True,
+                                    values_callable=lambda e: [m.value for m in e]))
     next_target_seconds = Column(Float)
     next_target_type = Column(String(20))
     target_set_date = Column(Date)
