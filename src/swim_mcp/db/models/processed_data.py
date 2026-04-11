@@ -4,14 +4,15 @@ Contains dimension and fact tables for the processed_data schema
 """
 from sqlalchemy import (
     Column, String, Integer, Float, Date, DateTime, Boolean, 
-    SmallInteger, Interval, CheckConstraint, UniqueConstraint, 
+    SmallInteger, CheckConstraint, UniqueConstraint, 
     Index, Enum as SQLEnum, CHAR
 )
 from sqlalchemy.sql import func
-from . import ProcessedData
+from .base import ProcessedData
 from ..enums import (
     SeasonEnum, DifficultyEnum, PoolLengthEnum, SegmentTypeEnum,
-    HeartZoneEnum, IntensityEnum, PurposeEnum
+    HeartZoneEnum, IntensityEnum, PurposeEnum, ActivityCategoryEnum,
+    TrainPlanStatuEnum
 )
 from datetime import date
 
@@ -23,7 +24,7 @@ from datetime import date
 class DimDate(ProcessedData):
     """Date dimension table"""
     __tablename__ = 'dim_date'
-    __table_args__ = ProcessedData._get_table_args(
+    __table_args__ = (
         UniqueConstraint('full_date', name='dim_date_full_date_key'),
         CheckConstraint('week_of_year >= 1 AND week_of_year <= 53', name='dim_date_week_of_year_check'),
         CheckConstraint('quarter >= 1 AND quarter <= 4', name='dim_date_quarter_check'),
@@ -32,21 +33,22 @@ class DimDate(ProcessedData):
         CheckConstraint('month >= 1 AND month <= 12', name='dim_date_month_check'),
     )
     
-    date_id = Column(Integer, primary_key=True, autoincrement=True)
-    full_date = Column(Date, nullable=False)
-    year = Column(SmallInteger, nullable=False)
-    quarter = Column(SmallInteger, nullable=False)
-    month = Column(SmallInteger, nullable=False)
-    month_name = Column(String(10), nullable=False)
-    week_of_year = Column(SmallInteger, nullable=False)
-    day_of_month = Column(SmallInteger, nullable=False)
-    day_of_week = Column(SmallInteger, nullable=False)
-    weekday_name = Column(String(10), nullable=False)
-    is_weekend = Column(Boolean, nullable=False)
+    date_id = Column(Integer, primary_key=True, autoincrement=True, comment='日期ID')
+    full_date = Column(Date, nullable=False, comment='日期,格式：YYYY-MM-DD')
+    year = Column(SmallInteger, nullable=False, comment='年')
+    quarter = Column(SmallInteger, nullable=False, comment='季度')
+    month = Column(SmallInteger, nullable=False, comment='月份')
+    month_name = Column(String(10), nullable=False, comment='月份名称')
+    week_of_year = Column(SmallInteger, nullable=False, comment='于年的周数')
+    day_of_month = Column(SmallInteger, nullable=False, comment='日期的月份中的第几天')
+    day_of_week = Column(SmallInteger, nullable=False, comment='星期几,1-7')
+    weekday_name = Column(String(10), nullable=False, comment='星期名称')
+    is_weekend = Column(Boolean, nullable=False, comment='是否周末')
     season = Column(SQLEnum(SeasonEnum, native_enum=True, 
-                            values_callable=lambda e: [m.value for m in e]))
-    training_phase = Column(String(20))
-    created_at = Column(DateTime, default=func.current_timestamp())
+                            values_callable=lambda e: [m.value for m in e]),
+                    comment=f"季节,可选：{[e.value for e in SeasonEnum]}")
+    training_phase = Column(String(20), comment='训练阶段')
+    created_at = Column(DateTime, default=func.current_timestamp(), comment='创建时间')
 
     @classmethod
     def create_raw_data(cls, full_date: date) -> dict:
@@ -81,83 +83,109 @@ class DimDate(ProcessedData):
 class DimPools(ProcessedData):
     """Pool dimension table"""
     __tablename__ = 'dim_pools'
-    __table_args__ = ProcessedData._get_table_args(
+    __table_args__ = (
         CheckConstraint('pool_length IN (25, 50)', name='dim_pools_pool_length_check'),
     )
     
-    pool_id = Column(Integer, primary_key=True, autoincrement=True)
-    pool_name = Column(String(100), nullable=False)
-    pool_length = Column(SmallInteger, nullable=False)
-    swolf_conversion_factor = Column(Float, default=1.0)
-    typical_water_temp_min = Column(SmallInteger)
-    typical_water_temp_max = Column(SmallInteger)
-    created_at = Column(DateTime, default=func.current_timestamp())
+    pool_id = Column(Integer, primary_key=True, autoincrement=True, comment='泳池ID')
+    pool_name = Column(String(100), nullable=False, comment='泳池名称')
+    pool_length = Column(SmallInteger, nullable=False, comment='泳池长度,单位米')
+    swolf_conversion_factor = Column(Float, default=1.0, comment='SWOLF转换因子')
+    typical_water_temp_min = Column(SmallInteger, comment='泳池水温最小值,单位摄氏度')
+    typical_water_temp_max = Column(SmallInteger, comment='泳池水温最大值,单位摄氏度')
+    created_at = Column(DateTime, default=func.current_timestamp(), comment='创建时间')
 
 
 class DimSwimCombinations(ProcessedData):
     """Swim combinations dimension table"""
     __tablename__ = 'dim_swim_combinations'
-    __table_args__ = ProcessedData._get_table_args()
     
-    combination_id = Column(Integer, primary_key=True, autoincrement=True)
-    combination_name = Column(String(50), nullable=False)
-    description = Column(String(200))
-    created_at = Column(DateTime, default=func.current_timestamp())
+    combination_id = Column(Integer, primary_key=True, autoincrement=True, comment='组合ID')
+    combination_name = Column(String(50), nullable=False, comment='组合名称')
+    description = Column(String(200), comment='描述')
+    created_at = Column(DateTime, default=func.current_timestamp(), comment='创建时间')
 
 
 class DimSwimStyles(ProcessedData):
     """Swim styles dimension table"""
     __tablename__ = 'dim_swim_styles'
-    __table_args__ = ProcessedData._get_table_args(
+    __table_args__ = (
         UniqueConstraint('style_name', name='dim_swim_styles_style_name_key'),
     )
     
-    style_id = Column(String(20), primary_key=True)
-    style_name = Column(String(20), nullable=False)
-    standard_stroke_distance = Column(SmallInteger)
-    min_standard_stroke_rate = Column(SmallInteger)
-    max_standard_stroke_rate = Column(SmallInteger)
-    min_standard_heart_rate = Column(SmallInteger)
-    max_standard_heart_rate = Column(SmallInteger)
-    technical_description = Column(String(250))
+    style_id = Column(String(24), primary_key=True, comment='泳姿ID')
+    style_name = Column(String(20), nullable=False, comment='泳姿名称')
+    standard_stroke_distance = Column(SmallInteger, comment='标准泳姿距离,单位米')
+    min_standard_stroke_rate = Column(SmallInteger, comment='标准泳姿最小心率,单位BPM')
+    max_standard_stroke_rate = Column(SmallInteger, comment='标准泳姿最高心率,单位BPM')
+    min_standard_heart_rate = Column(SmallInteger, comment='标准泳姿最心 HR,单位BPM')
+    max_standard_heart_rate = Column(SmallInteger, comment='标准泳姿最高 HR,单位BPM')
+    technical_description = Column(String(250), comment='技术描述')
     difficulty_level = Column(SQLEnum(DifficultyEnum, native_enum=True,
-                                      values_callable=lambda e: [m.value for m in e]))
+                                      values_callable=lambda e: [m.value for m in e]),
+                            comment=f"难度等级,可选：{[e.value for e in DifficultyEnum]}")
     created_at = Column(DateTime, default=func.current_timestamp())
 
 
 class DimTrainingTypes(ProcessedData):
     """Training types dimension table"""
     __tablename__ = 'dim_training_types'
-    __table_args__ = ProcessedData._get_table_args(
+    __table_args__ = (
         UniqueConstraint('training_type_name', name='dim_training_types_training_type_name_key'),
     )
     
-    training_type_id = Column(Integer, primary_key=True, autoincrement=True)
-    training_type_name = Column(String(50), nullable=False)
+    training_type_id = Column(Integer, primary_key=True, autoincrement=True, comment='训练类型ID')
+    training_type_name = Column(String(50), nullable=False, comment='训练类型名称')
+    activity_category = Column(SQLEnum(ActivityCategoryEnum, native_enum=True,
+                                      values_callable=lambda e: [m.value for m in e]),
+                            comment=f"活动类别,可选：{[e.value for e in ActivityCategoryEnum]}")
     training_purpose = Column(SQLEnum(PurposeEnum, native_enum=True,
-                                      values_callable=lambda e: [m.value for m in e]))
-    standard_rest_time = Column(Interval)
+                                      values_callable=lambda e: [m.value for m in e]),
+                            comment=f"训练目的,可选：{[e.value for e in PurposeEnum]}")
+    standard_rest_time = Column(String, comment="标准休息时间范围")
     intensity_level = Column(SQLEnum(IntensityEnum, native_enum=True,
-                                     values_callable=lambda e: [m.value for m in e]))
-    target_heart_rate_range = Column(String(100))
-    typical_distance_range = Column(String(100))
-    description = Column(String(250))
-    created_at = Column(DateTime, default=func.current_timestamp())
+                                     values_callable=lambda e: [m.value for m in e]),
+                            comment=f"强度等级,可选：{[e.value for e in IntensityEnum]}",)
+    target_heart_rate_range = Column(String(100), comment="目标心率范围,格式：最小心率-最大心率")
+    typical_distance_range = Column(String(100), comment="标准距离范围,格式：最小距离-最大距离")
+    description = Column(String(250), comment='描述')
+    created_at = Column(DateTime, default=func.current_timestamp(), comment='创建时间')
+
+
+class DimTrainingPlans(ProcessedData):
+    """Training plans dimension table"""
+    __tablename__ = 'dim_training_plans'
+    __table_args__ = (
+        UniqueConstraint('training_plan_name', name='dim_training_plans_training_plan_name_key'),
+    )
+    
+    training_plan_id = Column(Integer, primary_key=True, autoincrement=True, comment='训练计划ID')
+    training_plan_name = Column(String(50), nullable=False, comment='训练计划名称')
+    plan_status = Column(SQLEnum(TrainPlanStatuEnum, native_enum=True,
+                                      values_callable=lambda e: [m.value for m in e]),
+                            comment=f"计划状态,可选：{[e.value for e in TrainPlanStatuEnum]}")
+    start_date = Column(Date, comment="计划开始日期")
+    end_date = Column(Date, comment='计划结束日期')
+    weeks = Column(String(10), comment="计划周数")
+    description = Column(String(2500), comment='计划内容')
+    created_at = Column(DateTime, default=func.current_timestamp(), comment='创建时间')
+    updated_at = Column(DateTime, default=func.current_timestamp(), 
+                        onupdate=func.current_timestamp(),comment='更新时间')
 
 
 class DimHeartRateZones(ProcessedData):
     """Heart rate zones dimension table"""
     __tablename__ = 'dim_heart_rate_zones'
-    __table_args__ = ProcessedData._get_table_args()
     
-    zone_id = Column(Integer, primary_key=True, autoincrement=True)
+    zone_id = Column(Integer, primary_key=True, autoincrement=True, comment='心率区间ID')
     zone_name = Column(SQLEnum(HeartZoneEnum, native_enum=True,
                                values_callable=lambda e: [m.value for m in e]), 
-                               nullable=False)
-    heart_rate_min = Column(SmallInteger, default=0)
-    heart_rate_max = Column(SmallInteger, default=999)
-    description = Column(String(100))
-    created_at = Column(DateTime, default=func.current_timestamp())
+                               nullable=False,
+                    comment=f"心率区间名称,可选：{[e.value for e in HeartZoneEnum]}")
+    heart_rate_min = Column(SmallInteger, default=0, comment='心率区间最小值,单位BPM')
+    heart_rate_max = Column(SmallInteger, default=999, comment="心率区间最大值,单位BPM")
+    description = Column(String(100), comment="描述")
+    created_at = Column(DateTime, default=func.current_timestamp(), comment='创建时间')
 
 
 # ============================================
@@ -167,7 +195,7 @@ class DimHeartRateZones(ProcessedData):
 class FactSwimTraining(ProcessedData):
     """Swim training fact table"""
     __tablename__ = 'fact_swim_training'
-    __table_args__ = ProcessedData._get_table_args(
+    __table_args__ = (
         CheckConstraint('distance_meters > 0', name='chk_distance'),
         CheckConstraint('total_duration_seconds > 0', name='chk_duration'),
         CheckConstraint('min_heart_rate <= avg_heart_rate AND avg_heart_rate <= max_heart_rate AND min_heart_rate >= 40 AND max_heart_rate <= 220', name='chk_heart_rate'),
@@ -175,77 +203,83 @@ class FactSwimTraining(ProcessedData):
         Index('idx_date', 'date_id'),
     )
     
-    training_record_id = Column(CHAR(14), primary_key=True)
-    date_id = Column(Integer, nullable=False, default=0)
-    training_type_id = Column(Integer, nullable=False, default=0)
-    style_id = Column(String(20), nullable=False, default='0')
-    combination_style_id = Column(Integer, nullable=False, default=0)
-    distance_meters = Column(Integer, nullable=False)
-    total_duration_seconds = Column(Float, nullable=False)
-    avg_pace_seconds_per_100m = Column(Float)
-    swolf_raw = Column(SmallInteger)
-    swolf_normalized_25m = Column(SmallInteger)
-    avg_heart_rate = Column(SmallInteger)
-    max_heart_rate = Column(SmallInteger)
-    min_heart_rate = Column(SmallInteger)
-    stroke_count = Column(SmallInteger)
-    stroke_rate = Column(SmallInteger)
-    stroke_distance = Column(SmallInteger)
-    calories_burned = Column(SmallInteger)
-    water_temperature = Column(SmallInteger)
-    moving_time_seconds = Column(Float)
-    rest_time_seconds = Column(Float)
-    tss_seconds = Column(SmallInteger)
-    epoc = Column(SmallInteger)
-    pte = Column(Float)
+    training_record_id = Column(CHAR(14), primary_key=True, comment='训练记录ID')
+    date_id = Column(Integer, nullable=False, default=0, comment='日期ID')
+    training_type_id = Column(Integer, nullable=False, default=0, comment='训练类型ID')
+    training_plan_id = Column(Integer, nullable=False, default=0, comment='训练计划ID')
+    style_id = Column(String(24), nullable=False, comment='泳姿ID')
+    medley_style_id = Column(Integer, nullable=False, default=0, comment='混合泳姿ID')
+    distance_meters = Column(Integer, nullable=False, comment='距离,单位米')
+    total_duration_seconds = Column(Float, nullable=False, comment='总时长,单位秒')
+    avg_pace_seconds_per_100m = Column(Float, comment='平均配速,单位秒/100米')
+    swolf_raw = Column(SmallInteger, comment='原始SWOLF值')
+    swolf_normalized_25m = Column(SmallInteger, comment='25米标准SWOLF值')
+    avg_heart_rate = Column(SmallInteger, comment='平均心率,单位BPM')
+    max_heart_rate = Column(SmallInteger, comment='最大心率,单位BPM')
+    min_heart_rate = Column(SmallInteger, comment='最小心率,单位BPM')
+    stroke_count = Column(SmallInteger, comment='泳姿次数')
+    stroke_rate = Column(SmallInteger, comment='泳姿频率,单位每秒')
+    stroke_distance = Column(SmallInteger, comment='泳姿距离,单位米')
+    calories_burned = Column(SmallInteger, comment='消耗卡路里,单位千卡')
+    water_temperature = Column(SmallInteger, comment='水温,单位摄氏度')
+    moving_time_seconds = Column(Float, comment='运动时间,单位秒')
+    rest_time_seconds = Column(Float, comment='休息时间,单位秒')
+    tss_seconds = Column(SmallInteger, comment='TSS,训练压力分数')
+    epoc = Column(SmallInteger, comment='EPOC,运动后过量氧耗')
+    pte = Column(Float, comment='PTE,泳池训练效果/表现')
     pool_length = Column(SQLEnum(PoolLengthEnum, native_enum=True,
                                  values_callable=lambda e: [m.value for m in e]), 
-                                 nullable=False)
-    created_at = Column(DateTime, default=func.current_timestamp())
-    updated_at = Column(DateTime, default=func.current_timestamp(), onupdate=func.current_timestamp())
+                                 nullable=False,
+                                 comment=f"泳池长度,可选：{[e.value for e in PoolLengthEnum]}")
+    personal_feeling = Column(String(200), comment="个人感觉")
+    created_at = Column(DateTime, default=func.current_timestamp(), comment='创建时间')
+    updated_at = Column(DateTime, default=func.current_timestamp(), onupdate=func.current_timestamp(),
+                        comment='更新时间')
 
 
 class FactSwimSegment(ProcessedData):
     """Swim segment fact table"""
     __tablename__ = 'fact_swim_segment'
-    __table_args__ = ProcessedData._get_table_args(
-        CheckConstraint('segment_distance_meters > 0', name='chk_segment_distance'),
+    __table_args__ = (
+        CheckConstraint('segment_distance_meters >= 0', name='chk_segment_distance'),
         CheckConstraint('segment_duration_seconds > 0', name='chk_segment_duration'),
         CheckConstraint('segment_number > 0', name='chk_segment_number'),
     )
     
-    segment_id = Column(Integer, primary_key=True, autoincrement=True)
-    training_record_id = Column(CHAR(14), nullable=False)
-    segment_number = Column(Integer, nullable=False)
+    segment_id = Column(Integer, primary_key=True, autoincrement=True, comment='泳段ID')
+    training_record_id = Column(CHAR(14), nullable=False, comment='训练记录ID')
+    segment_number = Column(Integer, nullable=False, comment='泳段编号')
     segment_type = Column(SQLEnum(SegmentTypeEnum, native_enum=True,
-                                  values_callable=lambda e: [m.value for m in e]))
-    segment_style_id = Column(String(20), nullable=False, default='0')
-    segment_distance_meters = Column(SmallInteger, nullable=False)
-    segment_duration_seconds = Column(Float, nullable=False)
-    segment_pace_seconds_per_100m = Column(Float)
-    segment_swolf = Column(SmallInteger)
-    segment_avg_heart_rate = Column(SmallInteger)
-    segment_max_heart_rate = Column(SmallInteger)
-    segment_stroke_rate = Column(SmallInteger)
-    created_at = Column(DateTime, default=func.current_timestamp())
+                                  values_callable=lambda e: [m.value for m in e]),
+                        comment=f"泳段类型,可选：{[e.value for e in SegmentTypeEnum]}")
+    segment_stroke = Column(String(50), nullable=False, comment='泳姿')
+    segment_distance_meters = Column(SmallInteger, nullable=False, comment='泳段距离,单位米')
+    segment_duration_seconds = Column(Float, nullable=False, comment='泳段时长,单位秒')
+    segment_pace_seconds_per_100m = Column(Float, comment='泳段配速,单位秒/100米')
+    segment_swolf = Column(SmallInteger, comment='泳段SWOLF值')
+    segment_avg_heart_rate = Column(SmallInteger, comment='泳段平均心率,单位BPM')
+    segment_max_heart_rate = Column(SmallInteger, comment='泳段最大心率,单位BPM')
+    segment_stroke_rate = Column(SmallInteger, comment='泳段泳姿频率,单位每秒')
+    created_at = Column(DateTime, default=func.current_timestamp(), comment='创建时间')
 
 
 class FactHeartRateZone(ProcessedData):
     """Heart rate zone fact table"""
     __tablename__ = 'fact_heart_rate_zone'
-    __table_args__ = ProcessedData._get_table_args(
+    __table_args__ = (
         CheckConstraint('zone_time_percentage >= 0 AND zone_time_percentage <= 100', name='chk_zone_percentage'),
         CheckConstraint('zone_cumulative_time_seconds >= 0', name='chk_zone_time'),
     )
     
-    zone_record_id = Column(Integer, primary_key=True, autoincrement=True)
-    training_record_id = Column(CHAR(14), nullable=False)
+    zone_record_id = Column(Integer, primary_key=True, autoincrement=True, comment='心率区ID')
+    training_record_id = Column(CHAR(14), nullable=False, comment='训练记录ID')
     heart_rate_zone_type = Column(SQLEnum(HeartZoneEnum, native_enum=True,
                                           values_callable=lambda e: [m.value for m in e]), 
-                                          nullable=False)
-    zone_time_percentage = Column(SmallInteger, nullable=False)
-    zone_cumulative_time_seconds = Column(SmallInteger, nullable=False)
-    created_at = Column(DateTime, default=func.current_timestamp())
+                                          nullable=False,
+                                          comment=f"心率区类型,可选：{[e.value for e in HeartZoneEnum]}")
+    zone_time_percentage = Column(SmallInteger, nullable=False, comment="心率区时间百分比,单位百分比")
+    zone_cumulative_time_seconds = Column(SmallInteger, nullable=False, comment="心率区累计时间,单位秒")
+    created_at = Column(DateTime, default=func.current_timestamp(), comment='创建时间')
 
 
 __all__ = [
@@ -255,6 +289,7 @@ __all__ = [
     'DimSwimCombinations',
     'DimSwimStyles',
     'DimTrainingTypes',
+    'DimTrainingPlans',
     'DimHeartRateZones',
     # Fact tables
     'FactSwimTraining',

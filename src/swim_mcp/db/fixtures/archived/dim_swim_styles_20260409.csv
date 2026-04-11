@@ -1,0 +1,7 @@
+style_id,style_name,standard_stroke_distance,min_standard_stroke_rate,max_standard_stroke_rate,min_standard_heart_rate,max_standard_heart_rate,technical_description,difficulty_level,created_at
+freestyle,自由泳,150,50,80,130,180,身体呈流线型，交替划臂，打腿节奏稳定。高效省力，适合长距离。,中级,2026-02-23 22:09:51
+breaststroke,蛙泳,120,30,55,120,170,对称划臂，蛙式蹬腿，呼吸与动作协调。技术性强，适合初学者。,初级,2026-02-23 22:09:51
+backstroke,仰泳,140,45,70,125,175,仰卧水面，反方向交替划臂，反打腿。呼吸自由，对肩部负担小。,中级,2026-02-23 22:09:51
+butterfly,蝶泳,160,35,60,140,190,海豚式打腿，双臂同时划水，波浪式前进。技术要求高，消耗大。,高级,2026-02-23 22:09:51
+medley,混合泳,,40,70,130,185,按顺序游四种泳姿：蝶泳、仰泳、蛙泳、自由泳，考验综合技术。,高级,2026-02-23 22:09:51
+backstroke-breaststroke,反蛙泳,,40,70,130,185,仰卧水面的泳姿。腿部做蛙泳蹬夹，手臂在体侧向后划水，常用于救生或休闲。,初级,2026-02-23 22:09:51

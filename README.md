@@ -82,19 +82,24 @@ uv run swim-mcp --help
 ### 项目结构
 ```
 swimming-analysis-mcp/
-├── conf/          # 配置文件
-├── data/          # 数据文件（SQLite、上传等）
-├── logs/          # 日志文件
-├── docs/          # 项目文档文件
-├── src/swim_mcp/  # 源代码
-│   ├── db/        # 数据库模型和工具
-│   ├── services/  # 业务逻辑
-│   ├── servers/   # 数据模型
-│   ├── tools/     # 工具箱
-│   ├── cli/       # 命令行工具
-│   └── utils/     # 工具函数
-├── tests/         # 测试文件
-└── scripts/       # 工具脚本
+├── conf/                        # 配置文件
+├── data/                        # 数据文件（SQLite、上传等）
+├── logs/                        # 日志文件
+├── docs/                        # 项目文档文件
+├── src/swim_mcp/                # 源代码
+│   ├── db/                      # 数据库模型和工具
+│   ├── services/                # 业务逻辑（ETL、分析、查询）
+│   ├── servers/                 # MCP Server 定义（每个文件对应一个服务器）
+│   │   └── coaching.py          # swim_coach 主服务器
+│   ├── handlers/                # MCP 原语（按服务器分组）
+│   │   └── coaching/            # swim_coach 服务器的 handlers
+│   │       ├── tools/           # MCP Tools
+│   │       ├── resources/       # MCP Resources
+│   │       └── prompts/         # MCP Prompts
+│   ├── cli/                     # 命令行工具
+│   └── utils/                   # 工具函数
+├── tests/                       # 测试文件
+└── scripts/                     # 工具脚本
 ```
 
 ### 数据库架构

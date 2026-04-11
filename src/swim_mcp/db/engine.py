@@ -3,8 +3,9 @@ from sqlalchemy.orm import sessionmaker, Session
 from contextlib import contextmanager
 from typing import Optional, Dict, Any, Generator
 import logging
-
 from .config import load_config, EngineConfig
+from .models.registry import model_registry
+
 
 logger = logging.getLogger(__name__)
 
@@ -17,6 +18,8 @@ class DatabaseManager:
         self._engines: Dict[str, Engine] = {}
         self._session_factories: Dict[str, sessionmaker] = {}
         self._initialize_engines()
+        self._schemas_bound = False
+        self._bind_schemas_to_models()
 
     # -------------------------------------------------------------------------
     # Initialization
@@ -40,6 +43,17 @@ class DatabaseManager:
                 raise RuntimeError(
                     f"Failed to initialize engine '{name}': {e}"
                 ) from e
+            
+    def _bind_schemas_to_models(self) -> None:
+        if self._schemas_bound:
+            return
+        writer_cfg = self.config.get_writer()
+        schema_map = writer_cfg.schemas or {}
+        for model_cls in model_registry.get_all_models():
+            schema_type = getattr(model_cls, '_schema_type', None)
+            if schema_type and schema_type in schema_map:
+                model_cls.__table__.schema = schema_map[schema_type]
+        self._schemas_bound = True
 
     def _make_engine(self, engine_cfg: EngineConfig) -> Engine:
         connect_args = engine_cfg.get_connect_args(self.config.driver)
@@ -123,14 +137,18 @@ class DatabaseManager:
     def create_all_tables(self) -> None:
         """Create all tables on the write engine"""
         from .models import Base
+
         logger.info("Creating all tables on writer engine")
+        self._bind_schemas_to_models()
         self._ensure_schemas_exist()
         Base.metadata.create_all(bind=self.writer_engine)
 
     def drop_all_tables(self) -> None:
         """Drop all tables on the write engine (use with caution!)"""
         from .models import Base
+
         logger.warning("Dropping all tables on writer engine")
+        self._bind_schemas_to_models()
         Base.metadata.drop_all(bind=self.writer_engine)
 
     def _ensure_schemas_exist(self) -> None:

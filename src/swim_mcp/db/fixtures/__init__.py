@@ -13,9 +13,11 @@ from swim_mcp.db.models.processed_data import (
     DimSwimStyles,
     DimTrainingTypes,
     DimSwimCombinations,
-    DimPools
+    DimPools,
+    DimTrainingPlans
 )
 from datetime import datetime
+from ...utils.elt import to_datetime
 import logging
 
 logger = logging.getLogger(__name__)
@@ -23,6 +25,7 @@ FIXTURES = [
     ('dim_heart_rate_zones', DimHeartRateZones),
     ('dim_swim_styles', DimSwimStyles),
     ('dim_training_types', DimTrainingTypes),
+    ('dim_training_plans', DimTrainingPlans),
     ('dim_swim_combinations', DimSwimCombinations),
     ('dim_pools', DimPools)
 ]
@@ -64,13 +67,13 @@ def read_fixture_csv(fixture_name: str) -> List[Dict[str, Any]]:
     csv_path = get_fixture_path(fixture_name)
     
     data = []
+    EXCLUDED = {'created_at', 'updated_at'}
+    DATE_COLUMNS = ['start_date', 'end_date']
     with open(csv_path, 'r', encoding='utf-8') as f:
         reader = csv.DictReader(f)
         for row in reader:
             # Convert empty strings to None
-            cleaned_row = {k: (v if v != '' else None) for k, v in row.items()}
-            if 'created_at' in cleaned_row:
-                del cleaned_row['created_at']
+            cleaned_row = {k: ((to_datetime(v) if k in DATE_COLUMNS else v) if v != '' else None) for k, v in row.items() if k not in EXCLUDED}
             data.append(cleaned_row)
     
     return data

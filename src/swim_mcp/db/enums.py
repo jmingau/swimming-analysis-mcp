@@ -40,6 +40,7 @@ class SegmentTypeEnum(str, enum.Enum):
     """Segment type categories"""
     BASIC = '基本'
     AGGREGATE = '聚合'
+    MANUAL = '手动'
 
 
 class HeartZoneEnum(str, enum.Enum):
@@ -53,21 +54,45 @@ class HeartZoneEnum(str, enum.Enum):
 
 class IntensityEnum(str, enum.Enum):
     """Training intensity levels"""
-    LOW = '低'
-    MEDIUM_LOW = '中低'
-    MEDIUM = '中'
-    MEDIUM_HIGH = '中高'
-    HIGH = '高'
+    LOW = 'R1-轻松恢复'
+    MEDIUM_LOW = 'R2-有氧耐力'
+    MEDIUM = 'R3-阈值发展'
+    MEDIUM_HIGH = 'R4-最大摄氧'
+    HIGH = 'R5-速度爆发'
 
 
 class PurposeEnum(str, enum.Enum):
-    """Training purpose categories"""
-    ENDURANCE = '耐力'
-    SPEED = '速度'
-    TECHNIQUE = '技术'
-    RECOVERY = '恢复'
-    STRENGTH = '力量'
-    COMPREHENSIVE = '综合'
+    """训练目的类别 - Training purpose categories"""
+    # 基础训练阶段
+    WARMUP_ACTIVATION = '热身激活'          # 训练前准备
+    ACTIVE_RECOVERY = '积极恢复'             # 训练后恢复
+    TECHNIQUE_DRILL = '技术打磨'            # 技术训练
+    ENDURANCE_TRAINING = '耐力巩固'         # 有氧耐力训练
+    
+    # 专项能力训练
+    THRESHOLD_DEVELOPMENT = '阈值提升'      # 阈值/乳酸耐受
+    SPEED_DEVELOPMENT = '速度冲刺'          # 无氧/爆发力
+    TESTING_EVALUATION = '测试评估'         # 测试/评估表现
+    
+    # 综合性训练
+    COMPREHENSIVE_TRAINING = '综合训练'    # 综合能力训练
+    OPEN_WATER_SIMULATION = '开放水域模拟'  # 开放水域/长距离模拟
+
+
+class ActivityCategoryEnum(str, enum.Enum):
+    """活动大类 - Activity categories"""
+    CONTINUOUS = '持续游'
+    PRACTICE = '练习'
+    WARMUP = '热身'
+    COOLDOWN = '放松'
+    OTHERS = '其他'
+
+
+class TrainPlanStatuEnum(str, enum.Enum):
+    """练习计划状态 - Training Plan Status"""
+    DOING = '进行中'
+    HOLD = '暂停'
+    CLOSED = '结束'
 
 
 # ============================================

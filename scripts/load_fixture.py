@@ -6,6 +6,7 @@ import click
 from swim_mcp.db import get_db_manager
 from swim_mcp.db.fixtures import load_all_fixtures, load_fixture, FIXTURES
 from dotenv import load_dotenv
+from enums import Environment
 
 load_dotenv()
 
@@ -14,12 +15,18 @@ load_dotenv()
 @click.argument('fixture_name', required=False)
 @click.option('--clear', is_flag=True, help='Clear existing data before loading')
 @click.option('--all', 'load_all', is_flag=True, help='Load all fixtures')
-def main(fixture_name, clear, load_all):
+@click.option(
+    '--env',
+    type=click.Choice(Environment, case_sensitive=False),
+    help='Which environment for database'
+)
+def main(fixture_name, clear, load_all, env):
     """Load fixture data into database"""
+    environment = env.value if env else os.getenv("DB_ENVIRONMENT")
     config_path = os.getenv("DB_CONFIG_FILE")
     db_manager = get_db_manager(
         config_path=config_path,
-        environment=os.getenv("APP_ENV", "development")
+        environment=environment
     )
     
     with db_manager.get_session() as session:

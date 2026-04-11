@@ -4,10 +4,10 @@ Contains analytical and summary tables for the analysis_data schema
 """
 from sqlalchemy import (
     Column, String, Integer, Float, Date, DateTime, JSON,
-    Numeric, UniqueConstraint, Enum as SQLEnum
+    UniqueConstraint, Enum as SQLEnum
 )
 from sqlalchemy.sql import func
-from . import AnalysisData
+from .base import AnalysisData
 from ..enums import PoolLengthEnum, FeelingType, ProgressTrendType
 
 
@@ -15,72 +15,76 @@ class AnaMonthlySummary(AnalysisData):
     """Monthly summary analysis"""
     __tablename__ = 'ana_monthly_summary'
     
-    month_id = Column(Integer, primary_key=True, autoincrement=True)
-    month_date = Column(Date, nullable=False, unique=True)
-    total_sessions = Column(Integer, nullable=False, default=0)
-    total_distance = Column(Integer, nullable=False, default=0)
-    total_duration = Column(Float, nullable=False)
-    stroke_distance_distribution = Column(JSON)
-    stroke_sessions_distribution = Column(JSON)
-    main_stroke_avg_pace = Column(JSON)
-    pace_trend_analysis = Column(String(250))
-    avg_training_frequency = Column(Numeric(5, 2))
-    max_interval_days = Column(Integer)
-    training_day_distribution = Column(JSON)
-    main_stroke_technical_indicators = Column(JSON)
-    progress_highlights = Column(String(250))
-    existing_issues = Column(String(250))
-    updated_at = Column(DateTime, default=func.current_timestamp())
+    month_id = Column(Integer, primary_key=True, autoincrement=True, comment='月份ID')
+    month_date = Column(Date, nullable=False, unique=True, comment='月份日期（存储每月1号），格式：YYYY-MM-01')
+    total_sessions = Column(Integer, nullable=False, default=0, comment='训练次数')
+    total_distance = Column(Integer, nullable=False, default=0, comment='训练距离,单位米')
+    total_duration = Column(Float, nullable=False, comment='训练时长,单位秒')
+    stroke_distance_distribution = Column(JSON, comment='泳姿距离分布')
+    stroke_sessions_distribution = Column(JSON, comment='泳姿次数分布')
+    main_stroke_avg_pace = Column(JSON, comment='主泳姿平均配速分布')
+    pace_trend_analysis = Column(String(250), comment='配速趋势分析')
+    avg_training_frequency = Column(Float, comment='平均训练频率（次/周）')
+    max_interval_days = Column(Integer, comment='最长间隔天数（两次训练之间）')
+    training_day_distribution = Column(JSON, comment='训练日分布')
+    main_stroke_technical_indicators = Column(JSON, comment='主泳姿技术指标')
+    progress_highlights = Column(String(250), comment='进度突增/下降亮点')
+    existing_issues = Column(String(250), comment='现有问题')
+    updated_at = Column(DateTime, default=func.current_timestamp(), comment='更新时间')
 
 
 class AnaWeeklySummary(AnalysisData):
     """Weekly summary analysis"""
     __tablename__ = 'ana_weekly_summary'
-    __table_args__ = AnalysisData._get_table_args(
+    __table_args__ = (
         UniqueConstraint('start_date', 'end_date', name='weekly_summary_start_date_end_date_key'),
     )
     
-    week_id = Column(Integer, primary_key=True, autoincrement=True)
-    start_date = Column(Date, nullable=False)
-    end_date = Column(Date, nullable=False)
-    total_sessions = Column(Integer, nullable=False, default=0)
-    total_distance = Column(Integer, nullable=False, default=0)
-    total_duration = Column(Float, nullable=False)
-    avg_pace = Column(Float)
-    avg_heart_rate = Column(Float)
-    training_frequency = Column(Integer, nullable=False, default=0)
-    main_stroke_distribution = Column(JSON)
-    total_calories = Column(Integer)
+    week_id = Column(Integer, primary_key=True, autoincrement=True, comment='周ID')
+    start_date = Column(Date, nullable=False, comment='开始日期，格式：YYYY-MM-DD')
+    end_date = Column(Date, nullable=False, comment='结束日期，格式：YYYY-MM-DD')
+    total_sessions = Column(Integer, nullable=False, default=0, comment='训练次数')
+    total_distance = Column(Integer, nullable=False, default=0, comment='训练距离,单位米')
+    total_duration = Column(Float, nullable=False, comment='训练时长,单位秒')
+    avg_pace = Column(Float, comment='平均配速,单位秒/100米')
+    avg_heart_rate = Column(Float, comment='平均心率,单位BPM')
+    training_frequency = Column(Integer, nullable=False, default=0, comment='训练频率（按实际周训练日数计算）')
+    main_stroke_distribution = Column(JSON, comment='主要泳姿分布')
+    total_calories = Column(Integer, comment='消耗卡路里,单位千卡')
+    updated_at = Column(DateTime, default=func.current_timestamp(), comment='更新时间')
 
 
 class AnaPersonalBaselineMetrics(AnalysisData):
     """Personal baseline metrics"""
     __tablename__ = 'ana_personal_baseline_metrics'
-    __table_args__ = AnalysisData._get_table_args(
+    __table_args__ = (
         UniqueConstraint('stroke', 'distance', 'pool_length', name='unique_measure'),
     )
     
-    metric_id = Column(Integer, primary_key=True, autoincrement=True)
-    stroke = Column(String(20), nullable=False)
-    distance = Column(Integer, nullable=False)
+    metric_id = Column(Integer, primary_key=True, autoincrement=True, comment='指标ID')
+    stroke = Column(String(20), nullable=False, comment='泳姿名称')
+    distance = Column(Integer, nullable=False, comment='泳姿距离,单位米')
     pool_length = Column(SQLEnum(PoolLengthEnum, native_enum=True,
                                  values_callable=lambda e: [m.value for m in e]),
-                                nullable=False)
-    best_time_seconds = Column(Float)
-    best_time_date = Column(Date)
-    best_swolf_value = Column(Integer)
-    best_heart_rate_efficiency = Column(Float)
-    recent_performance_time = Column(Float)
-    recent_performance_date = Column(Date)
+                                nullable=False,
+                                comment=f"泳池长度,可选：{[e.value for e in PoolLengthEnum]}")
+    best_time_seconds = Column(Float, comment='最佳配速,单位秒/100米')
+    best_time_date = Column(Date, comment='最佳配速日期，格式：YYYY-MM-DD')
+    best_swolf_value = Column(Integer, comment='最佳SWOLF值')
+    best_heart_rate_efficiency = Column(Float, comment='最佳心率效率')
+    recent_performance_time = Column(Float, comment='最近一次表现配速,单位秒/100米')
+    recent_performance_date = Column(Date, comment='最近一次表现配速日期，格式：YYYY-MM-DD')
     recent_performance_feeling = Column(SQLEnum(FeelingType, native_enum=True,
-                                                values_callable=lambda e: [m.value for m in e]))
+                                                values_callable=lambda e: [m.value for m in e]),
+                                        comment=f"最近一次表现感觉,可选：{[e.value for e in FeelingType]}")
     progress_trend = Column(SQLEnum(ProgressTrendType, native_enum=True,
-                                    values_callable=lambda e: [m.value for m in e]))
-    next_target_seconds = Column(Float)
-    next_target_type = Column(String(20))
-    target_set_date = Column(Date)
-    total_training_sessions = Column(Integer, default=0)
-    updated_at = Column(DateTime, default=func.current_timestamp())
+                                    values_callable=lambda e: [m.value for m in e]),
+                            comment=f"训练进度趋势,可选：{[e.value for e in ProgressTrendType]}")
+    next_target_seconds = Column(Float, comment='下一目标配速,单位秒/100米')
+    next_target_type = Column(String(20), comment='目标类型')
+    target_set_date = Column(Date, comment='目标设置日期，格式：YYYY-MM-DD')
+    total_training_sessions = Column(Integer, default=0, comment='训练次数')
+    updated_at = Column(DateTime, default=func.current_timestamp(), comment='更新时间')
 
 
 __all__ = [

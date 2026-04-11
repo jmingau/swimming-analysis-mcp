@@ -2,6 +2,7 @@ from pathlib import Path
 from datetime import date, timedelta
 from typing import List, Dict, Any, Generator
 from sqlalchemy.orm import Session
+from .models.base import SchemaBaseMixin
 from .models.processed_data import DimDate
 
 def get_sql_schema(schema_name: str) -> str:
@@ -21,7 +22,7 @@ def get_sql_dir() -> Path:
 
 
 def get_date_dimension_chunks(start_date: date, end_date: date, 
-                             chunk_size: int=100
+                             chunk_size: int=1000
                              ) -> Generator[List[Dict[str, Any]], None, None]:
     """Generate batch of date dimension records"""
     if chunk_size <= 0:
@@ -43,7 +44,8 @@ def get_date_dimension_chunks(start_date: date, end_date: date,
         yield current_chunk
 
 
-def _get_upsert_stmt(session: Session, chunk: list[dict[str, Any]]):
+def get_upsert_stmt(session: Session, chunk: list[dict[str, Any]],
+                     model: SchemaBaseMixin, conflict_columns: list[str]=[]):
     """
     Build a dialect-specific ORM-compatible upsert statement.
 
@@ -77,15 +79,16 @@ def _get_upsert_stmt(session: Session, chunk: list[dict[str, Any]]):
 
     # .values() accepts ORM mapped attribute keys (e.g. "full_date") --
     # not raw column names -- when executed via session.execute().
-    stmt = insert(DimDate).values(chunk)
+    stmt = insert(model).values(chunk)
 
-    if dialect in ("mysql", "mariadb"):
-        # MySQL has no ON CONFLICT; its equivalent is ON DUPLICATE KEY UPDATE.
-        # To achieve a pure "skip on conflict" we update a column to itself.
-        stmt = stmt.on_duplicate_key_update(full_date=stmt.inserted.full_date)
-    else:
-        # PostgreSQL and SQLite both support ON CONFLICT DO NOTHING.
-        stmt = stmt.on_conflict_do_nothing(index_elements=["full_date"])
+    if conflict_columns:
+        if dialect in ("mysql", "mariadb"):
+            # MySQL has no ON CONFLICT; its equivalent is ON DUPLICATE KEY UPDATE.
+            # To achieve a pure "skip on conflict" we update a column to itself.
+            stmt = stmt.on_duplicate_key_update({col: stmt.inserted[col] for col in conflict_columns})
+        else:
+            # PostgreSQL and SQLite both support ON CONFLICT DO NOTHING.
+            stmt = stmt.on_conflict_do_nothing(index_elements=conflict_columns)
 
     return stmt
 
@@ -104,16 +107,11 @@ def populate_date_dimension(
     """
     chunks = get_date_dimension_chunks(start_date, end_date, chunk_size=batch_size)
     total_rows = 0
-    try:
-        for chunk in chunks:
-            stmt = _get_upsert_stmt(session, chunk)
-            result = session.execute(stmt)
-            # rowcount is reliable for single-statement upserts on psycopg2/sqlite3.
-            # It may be -1 on some drivers; fall back to chunk length in that case.
-            total_rows += result.rowcount if result.rowcount >= 0 else len(chunk)
-        session.commit()
-    except Exception as e:
-        session.rollback()
-        raise e
+    for chunk in chunks:
+        stmt = get_upsert_stmt(session, chunk, DimDate, conflict_columns=["full_date"])
+        result = session.execute(stmt)
+        # rowcount is reliable for single-statement upserts on psycopg2/sqlite3.
+        # It may be -1 on some drivers; fall back to chunk length in that case.
+        total_rows += result.rowcount if result.rowcount >= 0 else len(chunk)
     
     return total_rows

@@ -3,12 +3,11 @@
 import os
 import click
 from dotenv import load_dotenv
-
-load_dotenv()
-
 from swim_mcp.db import get_db_manager
 from swim_mcp.db.utils import get_date_dimension_chunks, populate_date_dimension
+from enums import Environment
 
+load_dotenv()
 
 @click.command()
 @click.option(
@@ -35,7 +34,12 @@ from swim_mcp.db.utils import get_date_dimension_chunks, populate_date_dimension
     is_flag=True,
     help="Print row/batch counts without touching the database.",
 )
-def main(start, end, batch_size, dry_run):
+@click.option(
+    '--env',
+    type=click.Choice(Environment, case_sensitive=False),
+    help='Which environment for database'
+)
+def main(start, end, batch_size, dry_run, env):
     """Populate processed_data.dim_date for a date range.
 
     Existing dates are silently skipped (upsert / ON CONFLICT DO NOTHING).
@@ -44,7 +48,7 @@ def main(start, end, batch_size, dry_run):
       uv run python scripts/populate_date_dimension.py --start 2020-01-01 --end 2026-12-31
       uv run python scripts/populate_date_dimension.py --start 2024-01-01 --end 2024-12-31 --batch-size 500
       uv run python scripts/populate_date_dimension.py --start 2024-01-01 --end 2024-12-31 --dry-run
-    """
+    """ 
     start_date = start.date()
     end_date   = end.date()
 
@@ -69,8 +73,8 @@ def main(start, end, batch_size, dry_run):
         return
 
     # ── Real run ─────────────────────────────────────────────────────────────
+    environment = env.value if env else os.getenv("DB_ENVIRONMENT")
     config_path = os.getenv("DB_CONFIG_FILE")
-    environment = os.getenv("APP_ENV", "development")
 
     click.echo(
         f"Populating dim_date: {start_date} → {end_date} "
@@ -86,7 +90,7 @@ def main(start, end, batch_size, dry_run):
         raise click.ClickException(f"Failed to initialise DB manager: {e}") from e
 
     try:
-        with db_manager.get_session() as session:
+        with db_manager.write_session() as session:
             inserted = populate_date_dimension(
                 session=session,
                 start_date=start_date,
