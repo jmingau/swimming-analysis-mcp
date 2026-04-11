@@ -79,7 +79,7 @@ def main(start, end, env, cron):
             last_record_date = result.last_processed_record_date
             cache.set("last_processed_date", last_record_date)
             cache.set("next_processing_date", 
-                        (pd.to_datetime(last_record_date) + pd.Timedelta(seconds=1)).strftime("%Y-%m-%d %H:%M:%S")
+                        (pd.to_datetime(last_record_date) + pd.Timedelta(days=1)).strftime("%Y-%m-%d")
                         )
         logger.info(f"Processed sessions from {start_date} to {end_date}, processed {result.processed} rows, skipped {result.skipped} rows.")
     except Exception as e:
