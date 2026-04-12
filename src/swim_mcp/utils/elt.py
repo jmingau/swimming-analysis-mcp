@@ -343,7 +343,7 @@ class FactHeartRateZoneTransformer(Transformer):
         # 主要改进：
         # 1. 匹配 "区间名称: 百分比%, 时间" 格式
         # 2. 时间部分可以是多种格式：小数点格式(00.0)、分秒格式(05'51)、纯数字等
-        pattern = re.compile(r"([^:]+):\s*(\d+)%\s*(?:,\s*([\d\.']+))?")
+        pattern = re.compile(r"([^:]+):\s*(\d+)%\s*(?:,\s*([\d\.'‘’]+))?")
         total_duration_seconds = parse_duration_to_seconds(total_duration)
         
         for match in pattern.finditer(zone_str):
@@ -401,7 +401,7 @@ def parse_duration_to_seconds(duration_str: str) -> float:
         return 0
     str = duration_str.strip()
     re_exps = [
-        (r"(\d+)[:'](\d{2,}(?:\.\d+)?)", 2),  # mm'ss.s  or  m'ss
+        (r"(\d+)[:'‘’](\d{2,}(?:\.\d+)?)", 2),  # mm'ss.s  or  m'ss
         (r"(\d+(?:\.\d+)?)", 1),  # ss.s or ss
         (r"(\d+):(\d+):(\d{2,}(?:\.\d+)?)", 3),  # hh:mm:ss or mm:ss
     ]
@@ -409,7 +409,7 @@ def parse_duration_to_seconds(duration_str: str) -> float:
     for re_exp, group_count in re_exps:
         m = re.fullmatch(re_exp, str)
         if m:
-            return round(sum(float(m.group(i)) * pow(60, i-1) for i in range(1, group_count + 1)),2)
+            return round(sum(float(m.group(i)) * pow(60, group_count-i) for i in range(1, group_count + 1)),2)
         
     raise ValueError(f"Invalid duration string: {duration_str}")
 

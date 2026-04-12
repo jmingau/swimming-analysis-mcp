@@ -1,6 +1,6 @@
 from pathlib import Path
 from datetime import date, timedelta
-from typing import List, Dict, Any, Generator
+from typing import List, Dict, Any, Generator, Literal, Optional
 from sqlalchemy.orm import Session
 from .models.base import SchemaBaseMixin
 from .models.processed_data import DimDate
@@ -44,24 +44,34 @@ def get_date_dimension_chunks(start_date: date, end_date: date,
         yield current_chunk
 
 
-def get_upsert_stmt(session: Session, chunk: list[dict[str, Any]],
-                     model: SchemaBaseMixin, conflict_columns: list[str]=[]):
+def get_upsert_stmt(
+    session: Session,
+    chunk: list[dict[str, Any]],
+    model: SchemaBaseMixin,
+    conflict_columns: list[str] = [],
+    on_conflict: Literal["do_nothing", "do_update"] = "do_nothing",
+    update_columns: Optional[list[str]] = None
+):
     """
     Build a dialect-specific ORM-compatible upsert statement.
-
+    
+    Args:
+        session: SQLAlchemy session
+        chunk: List of data dictionaries
+        model: SQLAlchemy model
+        conflict_columns: Columns that define the unique constraint
+        on_conflict: What to do on conflict - "do_nothing" or "do_update"
+        update_columns: When on_conflict="do_update", specify which columns to update.
+                        If None, updates all non-conflict columns.
+    
+    Returns:
+        SQLAlchemy insert statement with conflict handling
+    
     Per the SQLAlchemy 2.0 docs (ORM "upsert" Statements), SQLAlchemy does
     not provide a backend-agnostic upsert construct.  Instead each supported
     dialect ships its own Insert class that adds .on_conflict_do_nothing() /
     .on_conflict_do_update().  These dialect Inserts are fully ORM-compatible:
     values() accepts ORM mapped attribute keys, not raw column names.
-
-    Supported dialects and their import path:
-      - postgresql : sqlalchemy.dialects.postgresql.insert
-      - sqlite     : sqlalchemy.dialects.sqlite.insert
-      - mysql      : sqlalchemy.dialects.mysql.insert  (ON DUPLICATE KEY UPDATE)
-
-    The branching here is *only* in the import; the statement construction
-    that follows is identical for every dialect.
     """
     dialect = session.get_bind().dialect.name  # type: ignore[union-attr]
 
@@ -81,14 +91,38 @@ def get_upsert_stmt(session: Session, chunk: list[dict[str, Any]],
     # not raw column names -- when executed via session.execute().
     stmt = insert(model).values(chunk)
 
-    if conflict_columns:
+    if not conflict_columns:
+        return stmt
+    
+    # Determine which columns to update
+    update_cols = update_columns
+    if on_conflict == "do_update" and update_cols is None:
+        # If no update columns specified, update all columns except conflict columns
+        all_columns = [col.key for col in model.__table__.columns]
+        update_cols = [col for col in all_columns if col not in conflict_columns]
+    
+    if on_conflict == "do_nothing":
         if dialect in ("mysql", "mariadb"):
-            # MySQL has no ON CONFLICT; its equivalent is ON DUPLICATE KEY UPDATE.
-            # To achieve a pure "skip on conflict" we update a column to itself.
-            stmt = stmt.on_duplicate_key_update({col: stmt.inserted[col] for col in conflict_columns})
+            # MySQL: For "do nothing", we update conflict columns to themselves
+            stmt = stmt.on_duplicate_key_update(
+                {col: stmt.inserted[col] for col in conflict_columns}
+            )
         else:
-            # PostgreSQL and SQLite both support ON CONFLICT DO NOTHING.
+            # PostgreSQL and SQLite
             stmt = stmt.on_conflict_do_nothing(index_elements=conflict_columns)
+    
+    elif on_conflict == "do_update":
+        if dialect in ("mysql", "mariadb"):
+            # MySQL: Update specified columns
+            update_dict = {col: stmt.inserted[col] for col in update_cols}
+            stmt = stmt.on_duplicate_key_update(update_dict)
+        else:
+            # PostgreSQL and SQLite
+            update_dict = {col: stmt.excluded[col] for col in update_cols}
+            stmt = stmt.on_conflict_do_update(
+                index_elements=conflict_columns,
+                set_=update_dict
+            )
 
     return stmt
 

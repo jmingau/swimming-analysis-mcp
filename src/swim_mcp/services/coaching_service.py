@@ -454,11 +454,11 @@ class CoachingService:
             func.sum(FactHeartRateZone.zone_cumulative_time_seconds).label("total_seconds"),
             *group_by
         ).select_from(FactHeartRateZone).join(
-            DimDate,
-            FactSwimTraining.date_id == DimDate.date_id
-        ).join(
             FactSwimTraining,
             FactSwimTraining.training_record_id == FactHeartRateZone.training_record_id
+        ).join(
+            DimDate,
+            FactSwimTraining.date_id == DimDate.date_id
         ).where(
             DimDate.full_date >= start_date,
             DimDate.full_date <= end_date,

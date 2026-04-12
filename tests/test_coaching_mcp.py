@@ -154,3 +154,9 @@ async def test_get_stroke_performance(main_mcp_client: Client[FastMCPTransport])
                                              {"stroke": "自由泳", "start_date": "2025-03-26", "end_date": "2025-03-26"},
                                              raise_on_error=False)
     assert result.is_error == False
+
+
+async def test_elt_extract_duration():
+    from swim_mcp.utils.elt import parse_duration_to_seconds
+
+    assert parse_duration_to_seconds("01‘45") == 105

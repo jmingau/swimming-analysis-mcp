@@ -16,23 +16,15 @@ export LC_ALL=en_US.UTF-8
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
-# Check UV installation
-if ! command -v uv &> /dev/null; then
-    echo "❌ UV is not installed"
-    echo "Please install UV first:"
-    echo "  curl -LsSf https://astral.sh/uv/install.sh | sh"
-    exit 1
-fi
-
 # 设置环境变量
 export PYTHONPATH="$SCRIPT_DIR/..:$PYTHONPATH"
 
 echo "📁 工作目录: $(pwd)"
-echo "🐍 使用 UV 运行数据处理脚本"
 echo ""
 
 # 运行数据处理脚本
-uv run python process_sessions.py 
+VENV_PYTHON="$SCRIPT_DIR/../.venv/bin/python3"
+"$VENV_PYTHON" process_raw_sessions.py 
 
 # 记录处理状态
 EXIT_CODE=$?

@@ -128,7 +128,9 @@ class ELTService:
         with self._db_manager.write_session() as session:
             for i in range(0, expected_count, chunk_size):
                 chunk = raw_rows[i:i+chunk_size]
-                insert_stmt = get_upsert_stmt(session, chunk, RawPersonalSwimmingData, ["record_date"])
+                insert_stmt = get_upsert_stmt(session, chunk,
+                                               RawPersonalSwimmingData, 
+                                               ["record_date"])
                 cursor_result = session.execute(insert_stmt)
                 result.processed += cursor_result.rowcount
                 if i > 0 and i % (chunk_size * 10) == 0:
@@ -270,8 +272,11 @@ class ELTService:
         chunk_size = 1000
         with self._db_manager.write_session() as session:
             record_ids = list(map(itemgetter("training_record_id"), processed_rows['swim_training']))
-            insert_training = get_upsert_stmt(session, processed_rows['swim_training'],
-                                              FactSwimTraining, ["training_record_id"])
+            insert_training = get_upsert_stmt(session, 
+                                              processed_rows['swim_training'],
+                                              FactSwimTraining, 
+                                              ["training_record_id"],
+                                              "do_update")
             _res = session.execute(insert_training)
             if _res.rowcount > 0:
                 for table in ["swim_segment", "swim_heart_rate_zone"]:

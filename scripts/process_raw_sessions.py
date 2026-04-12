@@ -75,7 +75,7 @@ def main(start, end, env, cron):
     )
     try:
         result = elt_service.process_raw_sessions(start_date, end_date, batch_size=1000)
-        if cron:
+        if cron and result.last_processed_record_date:
             last_record_date = result.last_processed_record_date
             cache.set("last_processed_date", last_record_date)
             cache.set("next_processing_date", 

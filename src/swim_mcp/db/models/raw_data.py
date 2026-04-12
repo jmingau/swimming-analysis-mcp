@@ -42,7 +42,7 @@ class RawPersonalSwimmingData(RawData):
     pte = Column(Float, comment="PTE,泳池训练效果/表现")
     temperature = Column(SmallInteger, comment="水温,单位摄氏度")
     personal_feeling = Column(String(200), comment="个人感觉")
-    remark = Column(String(1000), comment="其他信息")
+    remark = Column(String(1500), comment="其他信息")
     created_at = Column(TIMESTAMP(6), default=func.current_timestamp(), comment='创建时间')
 
 

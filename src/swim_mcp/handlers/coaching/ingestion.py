@@ -20,6 +20,7 @@ from . import CoachingResponse
 class SwimSession(TypedDict):
     record_date: datetime
     swimming_style: str
+    medley_style: str | None
     training_type: str | None
     training_plan: str | None
     duration: str
