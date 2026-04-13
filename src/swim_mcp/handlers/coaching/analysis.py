@@ -147,7 +147,7 @@ async def get_training_plan_performance(
             response.data = service.get_training_plan_performance(
                 training_plan_name,
                 start_date,
-                end_date,
+                end_date
             )
         except Exception as e:
             response.success = False

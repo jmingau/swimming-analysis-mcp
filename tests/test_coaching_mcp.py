@@ -12,6 +12,7 @@ from fastmcp.server.providers import FileSystemProvider
 from dataclasses import dataclass
 from swim_mcp.db.engine import DatabaseManager
 from swim_mcp.services.elt_service import ELTService
+from swim_mcp.services.coaching_service import CoachingService
 from pathlib import Path
 import pytest
 import os
@@ -160,3 +161,15 @@ async def test_elt_extract_duration():
     from swim_mcp.utils.elt import parse_duration_to_seconds
 
     assert parse_duration_to_seconds("01‘45") == 105
+
+
+async def test_get_training_plan_performance(db_session):
+    from swim_mcp.db.fixtures import load_fixture
+    from swim_mcp.db.models.processed_data import DimTrainingPlans
+
+    fixture_name = "dim_training_plans"
+    count = load_fixture(db_session, DimTrainingPlans, fixture_name)
+    service = CoachingService(db_session)
+    response = service.get_training_plan_performance("2026年1月冬季游泳计划（12周/25米池/兼容蝶泳基础）")
+    
+    assert response is not None

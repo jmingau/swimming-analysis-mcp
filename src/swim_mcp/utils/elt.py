@@ -354,7 +354,7 @@ class FactHeartRateZoneTransformer(Transformer):
             if match.group(3):
                 seconds = parse_duration_to_seconds(match.group(3).strip())
             else:
-                seconds = total_duration_seconds * percentage / 100
+                seconds = round(total_duration_seconds * percentage / 100, 2)
             
             results.append({
                 "training_record_id": record_id,

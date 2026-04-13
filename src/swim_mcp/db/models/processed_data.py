@@ -196,7 +196,7 @@ class FactSwimTraining(ProcessedData):
     """Swim training fact table"""
     __tablename__ = 'fact_swim_training'
     __table_args__ = (
-        CheckConstraint('distance_meters > 0', name='chk_distance'),
+        CheckConstraint('distance_meters >= 0', name='chk_distance'),
         CheckConstraint('total_duration_seconds > 0', name='chk_duration'),
         CheckConstraint('min_heart_rate <= avg_heart_rate AND avg_heart_rate <= max_heart_rate AND min_heart_rate >= 40 AND max_heart_rate <= 220', name='chk_heart_rate'),
         CheckConstraint('water_temperature >= 10 AND water_temperature <= 40', name='chk_temperature'),

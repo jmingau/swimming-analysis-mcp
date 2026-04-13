@@ -190,32 +190,35 @@ class CoachingService:
         """
         sessions_df = pd.DataFrame(sessions)
         performance_dict = {
-            "stroke": sessions_df["style_name"][0],
+            "stroke": sessions_df["style_name"].iloc[0],
             "period_start": period_start,
             "period_end": period_end,
             "sessions_count": len(sessions),
             "total_distance_meters": sum(sessions_df["distance_meters"]),
             "total_duration_seconds": sum(sessions_df["total_duration_seconds"]),
-            "total_calories": int(sessions_df["calories_burned"].mean()),
-            "avg_calories": int(sessions_df["avg_heart_rate"].mean()),
-            "avg_heart_rate": int(sessions_df["avg_heart_rate"].mean()),
+            "total_calories": sum(sessions_df["calories_burned"]),
+            "avg_calories": round(sessions_df["calories_burned"].mean()),
+            "avg_heart_rate": round(sessions_df["avg_heart_rate"].mean()),
             "max_heart_rate": max(sessions_df["avg_heart_rate"]),
             "heart_rate_zone": {z["zone_type"]:z["total_seconds"] for z in dominant_zones},
             "pool_performance": {}
         }
         for pool_length, group in sessions_df.groupby("pool_length"):
+            stroke_rate = group.loc[group["stroke_rate"]>0, "stroke_rate"]
+            stroke_distance = group.loc[group["stroke_distance"]>0, "stroke_distance"]
+            swolf_raw = group.loc[group["swolf_raw"]>0, "swolf_raw"]
             performance_dict["pool_performance"][pool_length] = PoolPerformance(**{
                 "sessions_count": len(group),
                 "total_distance_meters": sum(group["distance_meters"]),
                 "total_duration_seconds": sum(group["total_duration_seconds"]),
-                "avg_pace_seconds": int(group["avg_pace_seconds_per_100m"].mean()),
+                "avg_pace_seconds": round(group["avg_pace_seconds_per_100m"].mean(),1),
                 "best_pace_seconds": min(group["avg_pace_seconds_per_100m"]),
-                "avg_strote_rate": int(group["stroke_rate"].mean()),
-                "avg_stroke_distance": int(group["stroke_distance"].mean()),
+                "avg_strote_rate": round(stroke_rate.mean()) if not stroke_rate.empty else 0,
+                "avg_stroke_distance": round(stroke_distance.mean()) if not stroke_distance.empty else 0,
                 "best_stroke_distance": max(group["stroke_distance"]),
-                "avg_swolf": int(group["swolf_raw"].mean()),
-                "best_swolf": min(group["swolf_raw"]),
-                "swolf_trend": _swolf_trend(group["swolf_raw"].tolist()),
+                "avg_swolf": round(swolf_raw.mean()) if not swolf_raw.empty else 0,
+                "best_swolf": min(swolf_raw) if not swolf_raw.empty else 0,
+                "swolf_trend": _swolf_trend(swolf_raw.tolist()),
                 "pace_trend": _pace_trend(group["avg_pace_seconds_per_100m"].tolist())
             })
         
@@ -285,9 +288,9 @@ class CoachingService:
         """
         sessions_df = pd.DataFrame(sessions)
         performance_dict = {
-            "training_type": sessions_df["training_type_name"][0],
-            "training_purpose": sessions_df["training_purpose"][0],
-            "training_category": sessions_df["training_category"][0],
+            "training_type": sessions_df["training_type_name"].iloc[0],
+            "training_purpose": sessions_df["training_purpose"].iloc[0],
+            "training_category": sessions_df["training_category"].iloc[0],
             "period_start": period_start,
             "period_end": period_end,
             "sessions_count": len(sessions),
