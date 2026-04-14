@@ -1,4 +1,4 @@
-# src/swim_mcp/db/fixtures/__init__.py
+# src/swim_mcp/db/fixtures.py
 """
 Database fixtures loader
 Handles loading seed data from CSV files
@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import List, Dict, Any
 from sqlalchemy.orm import Session
 from sqlalchemy import insert
-from swim_mcp.db.models.processed_data import (
+from .models.processed_data import (
     DimHeartRateZones,
     DimSwimStyles,
     DimTrainingTypes,
@@ -17,8 +17,8 @@ from swim_mcp.db.models.processed_data import (
     DimTrainingPlans
 )
 from datetime import datetime
-from ...utils.elt import to_datetime
-import logging
+from ..utils.elt import to_datetime
+import logging, os
 
 logger = logging.getLogger(__name__)
 FIXTURES = [
@@ -30,12 +30,21 @@ FIXTURES = [
     ('dim_pools', DimPools)
 ]
 
-def get_fixtures_dir() -> Path:
+def get_fixtures_dir(data_path: str, mkdir: bool=False) -> Path:
     """Get path to fixtures directory"""
-    return Path(__file__).parent
+    fixtures_dir = data_path or os.getenv('DATA_DIR')
+    if not fixtures_dir:
+        raise FileNotFoundError("No data directory specified")
+    data_path = Path(fixtures_dir) / 'fixtures'
+    if mkdir and not data_path.exists():
+        data_path.mkdir()
+    elif not data_path.exists():
+        raise FileNotFoundError(f"Data directory not found: {data_path}")
+    
+    return data_path
 
 
-def get_fixture_path(fixture_name: str) -> Path:
+def get_fixture_path(fixture_name: str, data_path: str) -> Path:
     """
     Get path to a fixture CSV file
     
@@ -45,7 +54,7 @@ def get_fixture_path(fixture_name: str) -> Path:
     Returns:
         Path to CSV file
     """
-    fixtures_dir = get_fixtures_dir()
+    fixtures_dir = get_fixtures_dir(data_path)
     csv_path = fixtures_dir / f"{fixture_name}.csv"
     
     if not csv_path.exists():
@@ -54,7 +63,7 @@ def get_fixture_path(fixture_name: str) -> Path:
     return csv_path
 
 
-def read_fixture_csv(fixture_name: str) -> List[Dict[str, Any]]:
+def read_fixture_csv(fixture_name: str, data_path: str) -> List[Dict[str, Any]]:
     """
     Read fixture data from CSV file
     
@@ -64,7 +73,7 @@ def read_fixture_csv(fixture_name: str) -> List[Dict[str, Any]]:
     Returns:
         List of dictionaries with column: value pairs
     """
-    csv_path = get_fixture_path(fixture_name)
+    csv_path = get_fixture_path(fixture_name, data_path)
     
     data = []
     EXCLUDED = {'created_at', 'updated_at'}
@@ -83,7 +92,8 @@ def load_fixture(
     session: Session,
     model_class,
     fixture_name: str,
-    clear_existing: bool = False
+    clear_existing: bool = False,
+    data_path: str = None
 ) -> int:
     """
     Load fixture data into database table
@@ -105,7 +115,7 @@ def load_fixture(
         logger.info(f"Deleted {deleted} existing records")
     
     # Read CSV data
-    data = read_fixture_csv(fixture_name)
+    data = read_fixture_csv(fixture_name, data_path)
     if not data:
         logger.warning(f"No data found for {fixture_name}")
         return 0
@@ -124,7 +134,7 @@ def load_fixture(
     return inserted
 
 
-def load_all_fixtures(session: Session, clear_existing: bool = False) -> Dict[str, int]:
+def load_all_fixtures(session: Session, clear_existing: bool = False, data_path: str = None) -> Dict[str, int]:
     """
     Load all fixtures into database
     
@@ -150,7 +160,7 @@ def load_all_fixtures(session: Session, clear_existing: bool = False) -> Dict[st
     return results
 
 
-def export_all_fixtures(session: Session) -> int:
+def export_all_fixtures(session: Session, data_path) -> int:
     """
     Export all fixture data to CSV files
     
@@ -160,7 +170,7 @@ def export_all_fixtures(session: Session) -> int:
     total = 0
     for fixture_name, model_class in FIXTURES:
         try:
-            count = export_to_csv(session, model_class, fixture_name)
+            count = export_to_csv(session, model_class, fixture_name, data_path=data_path)
             total += count
         except Exception as e:
             logger.error(f"Error exporting {fixture_name}: {e}")
@@ -168,7 +178,7 @@ def export_all_fixtures(session: Session) -> int:
     return total
 
 
-def export_to_csv(session, model_class, filename):
+def export_to_csv(session, model_class, filename, data_path: str = None):
     """Export model data to CSV"""
     records = session.query(model_class).all()
     
@@ -176,7 +186,7 @@ def export_to_csv(session, model_class, filename):
         logger.warning(f"No records found for {filename}")
         return 0
     
-    fixtures_dir = get_fixtures_dir()
+    fixtures_dir = get_fixtures_dir(data_path, mkdir=True)
     csv_path = fixtures_dir / f"{filename}.csv"
     
     # Get column names from model

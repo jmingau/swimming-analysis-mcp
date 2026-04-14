@@ -20,7 +20,8 @@ logger = setup_logger(__name__)
     type=click.Choice(Environment, case_sensitive=False),
     help='Which environment for database'
 )
-def main(env):
+@click.option('--path', 'data_path', help='Path to data directory')
+def main(env, data_path):
     """Export all fixtures"""
     try:
         environment = env.value if env else os.getenv("DB_ENVIRONMENT")
@@ -34,7 +35,7 @@ def main(env):
         logger.info("Exporting fixtures from database...")
     
         with db_manager.get_session() as session:
-            total = export_all_fixtures(session)
+            total = export_all_fixtures(session, data_path)
     
         logger.info(f"✓ Exported {total} total records")
     except Exception as e:
