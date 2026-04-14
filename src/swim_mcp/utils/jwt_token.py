@@ -1,13 +1,9 @@
-# src/swim_mcp/utils/jwt.py
+# src/swim_mcp/utils/jwt_token.py
 """
 JWT token utilities for MCP server authentication (HMAC/symmetric key).
 """
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
-import jwt
-from dotenv import dotenv_values
-
-_env = dotenv_values(Path(__file__).parent.parent.parent.parent / ".env")
+import jwt, os
 
 
 class AuthConfigError(Exception):
@@ -17,18 +13,18 @@ class AuthConfigError(Exception):
 
 def _get_auth_config() -> dict:
     required = ["AUTH_SECRET_KEY", "AUTH_AUDIENCE", "AUTH_ISSUER", "AUTH_ALGORITHM"]
-    missing = [k for k in required if not _env.get(k)]
+    missing = [k for k in required if not os.getenv(k)]
     if missing:
         raise AuthConfigError(
             f"Missing required env vars: {', '.join(missing)}\n"
             "Copy _env.example to .env and fill in the auth settings."
         )
     return {
-        "secret_key": _env["AUTH_SECRET_KEY"],
-        "audience": _env["AUTH_AUDIENCE"],
-        "issuer": _env["AUTH_ISSUER"],
-        "algorithm": _env["AUTH_ALGORITHM"],
-        "token_expire_days": int(_env.get("AUTH_TOKEN_EXPIRE_DAYS", 7)),
+        "secret_key": os.getenv("AUTH_SECRET_KEY"),
+        "audience": os.getenv("AUTH_AUDIENCE"),
+        "issuer": os.getenv("AUTH_ISSUER"),
+        "algorithm": os.getenv("AUTH_ALGORITHM"),
+        "token_expire_days": int(os.getenv("AUTH_TOKEN_EXPIRE_DAYS", 7)),
     }
 
 

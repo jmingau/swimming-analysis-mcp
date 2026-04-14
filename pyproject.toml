@@ -1,6 +1,6 @@
 [project]
 name = "swimming-analysis-mcp"
-version = "0.1.3"
+version = "0.1.4"
 authors = [
   { name = "Ming Au", email = "insectau@163.com" }
 ]
@@ -64,9 +64,6 @@ docs = [
     "mkdocs-material>=9.0.0",
 ]
 
-[project.scripts]
-swim-mcp = "swim_mcp.cli.commands:cli"
-
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
@@ -77,8 +74,6 @@ packages = ["src/swim_mcp"]
 [tool.hatch.build]
 include = [
     "src/swim_mcp/**/*.py",
-    "src/swim_mcp/**/*.sql",
-    "src/swim_mcp/**/*.csv",
     "src/swim_mcp/**/README.md",
 ]
 
