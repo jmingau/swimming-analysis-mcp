@@ -1,0 +1,272 @@
+"""
+src/swim_mcp/services/agg_service.py
+
+Aggregation Service: Aggregate processed_data into analytics_data
+"""
+from ..db.models import (
+    AnaMonthlySummary,
+    AnaWeeklySummary,
+    FactSwimTraining,
+    DimDate,
+    DimSwimStyles,
+    DimSwimCombinations,
+    DimTrainingPlans,
+    DimTrainingTypes
+)
+from ..db.engine import DatabaseManager
+from ..db.utils import get_upsert_stmt
+from ..utils.llm import OpenAIMonthlyAnalyzer
+from sqlalchemy import select
+from enum import Enum
+from dataclasses import dataclass
+from datetime import date
+import pandas as pd
+import calendar
+
+
+@dataclass
+class AggResult:
+    """
+    Aggregation Result
+    """
+    processed: int = 0
+    skipped: int = 0
+
+
+class AggService:
+    """
+    Aggregation Service: Aggregate processed_data into analytics_data
+    """
+    def __init__(self,  db_manager: DatabaseManager,
+                 llm_api_key: str, llm_base_url: str,
+                 llm_model_name: str, llm_streaming: bool = False):
+        self._db_manager = db_manager
+        self._monthly_analyzer = OpenAIMonthlyAnalyzer(
+            api_key=llm_api_key,
+            base_url=llm_base_url,
+            model_name=llm_model_name,
+            is_stream=llm_streaming
+        )
+
+    def generate_weekly_summary(self, start_date: date, end_date: date) -> AggResult:
+        """
+        Generate weekly summary for a given period.
+        """
+        if start_date > end_date:
+            raise ValueError(f"start_date {start_date} must be <= end_date {end_date}")
+        
+        start_weekday = start_date.isocalendar()[2]
+        end_weekday = end_date.isocalendar()[2]
+        if start_weekday != 1 or end_weekday != 7:
+            raise ValueError("Invalid week date range! Should be Monday to Sunday")
+        
+        result = AggResult()
+        sessions = self._fetch_training_data(start_date.strftime("%Y-%m-%d"),
+                                            end_date.strftime("%Y-%m-%d"))
+        summaries = self._agg_weekly_summary(sessions)
+        if not summaries:
+            return result
+        expected_count = len(summaries)
+        with self._db_manager.write_session() as session:
+            stmt = get_upsert_stmt(session, summaries, AnaWeeklySummary,
+                                   ["start_date","end_date"], "do_update")
+            cursor_result = session.execute(stmt)
+            result.processed = cursor_result.rowcount
+            result.skipped = expected_count - cursor_result.rowcount
+
+        return result
+
+    def _agg_weekly_summary(self, sessions: list[dict]) -> list[dict]:
+        result = []
+        if sessions:
+            sessions_df = pd.DataFrame(sessions)
+            sessions_df["full_date"] = pd.to_datetime(sessions_df["full_date"])
+            for week_end, week_group in sessions_df.resample("W",
+                                                        on="full_date",
+                                                        label="right",
+                                                        closed="right"):
+                week_start = week_end - pd.Timedelta(days=6)
+                total_distance = sum(week_group["distance_meters"])
+                total_duration = sum(week_group["total_duration_seconds"])
+                summary = {
+                    "start_date": week_start, 
+                    "end_date": week_end,
+                    "total_sessions": len(week_group),
+                    "total_distance": total_distance,
+                    "total_duration": total_duration,
+                    "total_calories": sum(week_group["calories_burned"]),
+                    "avg_pace": round(total_duration/total_distance/100, 2),
+                    "avg_heart_rate": round(week_group["avg_heart_rate"].mean()),
+                    "training_frequency": week_group["full_date"].nunique(),
+                    "main_stroke_distribution": {},
+                }
+                for stroke, sub_group in week_group.groupby("style_name"):
+                    summary["main_stroke_distribution"][stroke] = {
+                        "total_sessions": len(sub_group),
+                        "total_distance": sum(sub_group["distance_meters"]),
+                        "total_duration": sum(sub_group["total_duration_seconds"])
+                    }
+                result.append(summary)
+        
+        return result
+
+    def generate_monthly_summary(self, start_date: date, end_date: date) -> AggResult:
+        """
+        Generate monthly summary for a given period.
+        """
+        if start_date > end_date:
+            raise ValueError(f"start_date {start_date} must be <= end_date {end_date}")
+        
+        end_last_day = calendar.monthrange(end_date.year, end_date.month)[1]
+        if start_date.day != 1 or end_date.day != end_last_day:
+            raise ValueError("Invalid month date range! Should be first day of month to last day of month")
+        
+        result = AggResult()
+        datas = self._fetch_training_data(start_date.strftime("%Y-%m-%d"),
+                                            end_date.strftime("%Y-%m-%d"))
+        summaries = self._agg_monthly_summary(datas)
+        if not summaries:
+            return result
+        expected_count = len(summaries)
+        with self._db_manager.write_session() as session:
+            stmt = get_upsert_stmt(session, summaries, AnaMonthlySummary,
+                                   ["month_date"], "do_update")
+            cursor_result = session.execute(stmt)
+            result.processed = cursor_result.rowcount
+            result.skipped = expected_count - cursor_result.rowcount
+
+        return result
+    
+    def _agg_monthly_summary(self, sessions: list[dict]) -> list[dict]:
+        result = []
+        if sessions:
+            sessions_df = pd.DataFrame(sessions)
+            sessions_df["full_date"] = pd.to_datetime(sessions_df["full_date"])
+            for month_end, month_group in sessions_df.resample("ME",
+                                                        on="full_date",
+                                                        label="right",
+                                                        closed="right"):
+                month_start = date(month_end.year, month_end.month, 1)
+                total_sessions = len(month_group)
+                month_weeks = month_end.day // 7
+                # 核心：去重后计算间隔
+                unique_dates = month_group["full_date"].drop_duplicates().sort_values()
+                
+                if len(unique_dates) <= 1:
+                    max_interval_days = 0
+                else:
+                    max_interval_days = int(unique_dates.diff().dt.days.max())
+                summary = {
+                    "month_date": month_start, 
+                    "total_sessions": total_sessions,
+                    "total_distance": sum(month_group["distance_meters"]),
+                    "total_duration": sum(month_group["total_duration_seconds"]),
+                    "avg_training_frequency": round(total_sessions/month_weeks,1),
+                    "max_interval_days": max_interval_days,
+                    "stroke_distance_distribution": {},
+                    "stroke_sessions_distribution": {},
+                    "main_stroke_avg_pace": {},
+                    "pace_trend_analysis": "",
+                    "training_day_distribution": self._agg_monthly_day_distribution(month_group),
+                    "main_stroke_technical_indicators": {},
+                    "progress_highlights": "",
+                    "existing_issues": ""
+                }
+                summary.update(self._agg_monthly_stroke_summary(month_group))
+                summary.update(self._get_llm_monthly_comment(month_group))
+
+                result.append(summary)
+
+        return result
+    
+    def _agg_monthly_stroke_summary(self, month_group: pd.DataFrame) -> dict:
+        result = {
+            "stroke_distance_distribution": {},
+            "stroke_sessions_distribution": {},
+            "main_stroke_avg_pace": {},
+            "main_stroke_technical_indicators": {},
+        }
+        for stroke, sub_group in month_group.groupby("style_name"):
+            total_distance = sum(sub_group["distance_meters"])
+            total_duration = sum(sub_group["total_duration_seconds"])
+            result["stroke_distance_distribution"][stroke] = total_distance
+            result["stroke_sessions_distribution"][stroke] = len(sub_group)
+            result["main_stroke_avg_pace"][stroke] = round(total_duration/total_distance/100, 2)
+            result["main_stroke_technical_indicators"][stroke] = {
+                "swolf": round(sub_group["swolf_normalized_25m"].mean()),
+                "stroke_rate": round(sub_group["stroke_rate"].mean()),
+                "stroke_distance_cm": round(sub_group["stroke_distance"].mean())
+            }
+
+        return result
+    
+    def _agg_monthly_day_distribution(self, month_group: pd.DataFrame) -> dict:
+        result = {}
+        for day, day_group in month_group.groupby("full_date"):
+            result[day.day_name()] = len(day_group)
+
+        return result
+
+    def _get_llm_monthly_comment(self, month_group: pd.DataFrame) -> dict:
+        """
+        Generate monthly comment for a given month data from LLM.
+        """
+        return self._monthly_analyzer.analyze(month_group.to_dict(orient="records"))
+
+
+    def _fetch_training_data(self, start_date: str, end_date: str) -> list[dict]:
+        """
+        Fetch all training sessions for a given period.
+        """
+        stmt = select(
+            FactSwimTraining.training_record_id,
+            FactSwimTraining.style_id,
+            FactSwimTraining.distance_meters,
+            FactSwimTraining.total_duration_seconds,
+            FactSwimTraining.avg_pace_seconds_per_100m,
+            FactSwimTraining.stroke_count,
+            FactSwimTraining.stroke_distance,
+            FactSwimTraining.stroke_rate,
+            FactSwimTraining.swolf_raw,
+            FactSwimTraining.swolf_normalized_25m,
+            FactSwimTraining.avg_heart_rate,
+            FactSwimTraining.max_heart_rate,
+            FactSwimTraining.calories_burned,
+            FactSwimTraining.pool_length,
+            FactSwimTraining.personal_feeling,
+            DimDate.full_date,
+            DimDate.week_of_year,
+            DimDate.day_of_week,
+            DimSwimStyles.style_name,
+            DimSwimCombinations.combination_name.label("medley_style_name"),
+            DimTrainingTypes.training_type_name,
+            DimTrainingTypes.training_purpose,
+            DimTrainingPlans.training_plan_name,
+        ).select_from(FactSwimTraining).join(
+            DimDate,
+            FactSwimTraining.date_id == DimDate.date_id
+        ).join(
+            DimSwimStyles,
+            FactSwimTraining.style_id == DimSwimStyles.style_id
+        ).outerjoin(
+            DimSwimCombinations,
+            FactSwimTraining.medley_style_id == DimSwimCombinations.combination_id
+        ).outerjoin(
+            DimTrainingTypes,
+            FactSwimTraining.training_type_id == DimTrainingTypes.training_type_id
+        ).outerjoin(
+            DimTrainingPlans,
+            FactSwimTraining.training_plan_id == DimTrainingPlans.training_plan_id
+        ).where(
+            DimDate.full_date >= start_date,
+            DimDate.full_date <= end_date
+        ).order_by(
+            DimDate.full_date.asc()
+        )
+
+        result = []
+        with self._db_manager.read_session() as reader:
+            for row in reader.execute(stmt).mappings():
+                result.append({k: (v.value if isinstance(v, Enum) else v) for k,v in row.items()})
+        return result
+    

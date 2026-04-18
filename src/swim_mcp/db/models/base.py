@@ -22,14 +22,18 @@ class SchemaBaseMixin:
         if hasattr(cls, '__tablename__') and cls.__tablename__:
             model_registry.register(cls)
     
-    def to_dict(self):
+    def to_dict(self, exclude: list[str] = [], include: list[str] = []):
         """
         Convert model to dict
         
         Returns:
             Dict representation of model
         """
-        return {c.name: getattr(self, c.key) for c in self.__table__.columns}
+        _dict = {c.name: getattr(self, c.key) for c in self.__table__.columns if c.name not in exclude}
+        if include:
+            _dict = {k: v for k, v in _dict.items() if k in include}
+            
+        return _dict
 
 
 class RawData(SchemaBaseMixin, Base):

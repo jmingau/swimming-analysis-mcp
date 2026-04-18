@@ -10,14 +10,17 @@ from sqlalchemy import select, func
 from enum import Enum
 from dataclasses import dataclass
 from datetime import datetime
-from ..db.models.processed_data import (
+from typing import List, Tuple, Optional, Any
+from ..db.models import (
     DimDate,
     DimSwimStyles,
     DimTrainingTypes,
     DimTrainingPlans,
     DimSwimCombinations,
     FactSwimTraining,
-    FactHeartRateZone
+    FactHeartRateZone,
+    AnaMonthlySummary,
+    AnaWeeklySummary
 )
 import pandas as pd
 
@@ -95,6 +98,12 @@ class TrainingTypePerformance:
     total_duration_seconds: float
     total_calories: int
     stroke_performances: list[StrokePerformance]
+
+
+SUMMARY_TYPE_MAP = {
+    "monthly_summary": AnaMonthlySummary,
+    "weekly_summary": AnaWeeklySummary
+}
 
 
 @dataclass
@@ -474,4 +483,193 @@ class CoachingService:
         for row in self._reader.execute(stmt).mappings():
             result.append({k: (v.value if isinstance(v, Enum) else v) for k,v in row.items()})
 
+        return result
+    
+    def query_swimming_summary(
+        self,
+        summary_type: str, 
+        start_date: str,
+        end_date: str
+    ) -> list[dict]:
+        """
+        查询游泳训练的周度或月度汇总数据。
+        """
+        if summary_type not in SUMMARY_TYPE_MAP:
+            raise ValueError(f"Invalid summary type: {summary_type}! Valid options are: {', '.join(SUMMARY_TYPE_MAP.keys())}")
+        
+        conditions = {
+            "weekly_summary": [
+                AnaWeeklySummary.start_date >= start_date,
+                AnaWeeklySummary.end_date <= end_date
+            ],
+            "monthly_summary": [
+                AnaMonthlySummary.month_date >= start_date,
+                AnaMonthlySummary.month_date <= end_date
+            ]
+        }
+        excludes = {
+            "weekly_summary": ["week_id","updated_at"],
+            "monthly_summary": ["month_id","updated_at"]
+        }
+        model_class = SUMMARY_TYPE_MAP[summary_type]
+        stmt = select(model_class).where(*conditions[summary_type])
+
+        result = []
+        for row in self._reader.scalars(stmt):
+            result.append(row.to_dict(exclude=excludes[summary_type]))
+        return result
+    
+    def get_swimming_records(self, start_date: str, end_date: str,
+                             strokes: List[str] = None, 
+                             filter_expr: Optional[List[Tuple[str, str, Any]]] = None,
+                             limit: int = 0
+    ) -> list[dict]:
+        """
+    获取游泳原始记录明细（每条训练的具体数据）
+    
+    参数说明：
+    - start_date: 开始日期 YYYY-MM-DD
+    - end_date: 结束日期 YYYY-MM-DD
+    - stroke: 泳姿（自由泳/蛙泳/仰泳/蝶泳/混合泳），可多选
+    - filter_expr: 额外过滤条件，格式为 [("字段名", "运算符", 值), ...]
+        支持的字段名：distance, training_type, training_plan, pool_length
+        支持的运算符：=, <, <=, >, >=
+        示例：[("distance", ">=", 1500), ("training_type", "=", "自由泳技术")]
+    - limit: 最大返回记录数，默认不限制
+        """
+        conditions = [
+            DimDate.full_date >= start_date,
+            DimDate.full_date <= end_date
+        ]
+        if strokes:
+            conditions.append(DimSwimStyles.style_name.in_(strokes))
+        if filter_expr:
+            conditions += self._get_extra_filter(filter_expr)
+        
+        stmt = select(
+            DimDate.full_date.label("record_date"),
+            FactSwimTraining.training_record_id,
+            FactSwimTraining.distance_meters,
+            FactSwimTraining.total_duration_seconds.label("duration_seconds"),
+            FactSwimTraining.moving_time_seconds,
+            FactSwimTraining.rest_time_seconds,
+            FactSwimTraining.avg_pace_seconds_per_100m,
+            FactSwimTraining.stroke_count,
+            FactSwimTraining.stroke_distance.label("stroke_distance_cm"),
+            FactSwimTraining.stroke_rate,
+            FactSwimTraining.swolf_raw.label("swolf"),
+            FactSwimTraining.avg_heart_rate,
+            FactSwimTraining.max_heart_rate,
+            FactSwimTraining.calories_burned,
+            FactSwimTraining.tss_seconds.label("TSS(s)"),
+            FactSwimTraining.epoc.label("EPOC"),
+            FactSwimTraining.pte.label("PTE"),
+            FactSwimTraining.pool_length,
+            FactSwimTraining.personal_feeling,
+            DimSwimStyles.style_name,
+            DimSwimCombinations.combination_name.label("medley_style"),
+            DimTrainingTypes.training_type_name.label("training_type"),
+            DimTrainingTypes.training_purpose,
+            DimTrainingTypes.intensity_level.label("training_intensity"),
+            DimTrainingPlans.training_plan_name.label("training_plan")
+        ).select_from(FactSwimTraining).join(
+            DimDate,
+            FactSwimTraining.date_id == DimDate.date_id
+        ).join(
+            DimSwimStyles,
+            FactSwimTraining.style_id == DimSwimStyles.style_id
+        ).outerjoin(
+            DimSwimCombinations,
+            FactSwimTraining.medley_style_id == DimSwimCombinations.combination_id
+        ).outerjoin(
+            DimTrainingTypes,
+            FactSwimTraining.training_type_id == DimTrainingTypes.training_type_id
+        ).outerjoin(
+            DimTrainingPlans,
+            FactSwimTraining.training_plan_id == DimTrainingPlans.training_plan_id
+        ).where(
+            *conditions
+        ).order_by(
+            DimDate.full_date.asc()
+        )
+        if limit:
+            stmt = stmt.limit(limit)
+
+        result = []
+        records = {}
+        record_ids = []
+        for row in self._reader.execute(stmt).mappings():
+            _record_id = row.training_record_id
+            record_ids.append(_record_id)
+            records[_record_id] = {k: (v.value if isinstance(v, Enum) else v) \
+                                   for k,v in row.items() \
+                                    if k != 'training_record_id'}
+        if not records:
+            return []
+        
+        zone_distrubution = self._query_heart_rate_zone_distribution(record_ids)
+        for id, row in records.items():
+            row["heart_rate_zones"] = zone_distrubution.get(id, "")
+            result.append(row)
+        
+        return result
+    
+    def _get_extra_filter(self, filter_expr: List[Tuple[str, str, Any]]) -> list:
+        """
+        获取额外过滤条件
+        参数说明：
+        - filter_expr: 额外过滤条件，格式为 [("字段名", "运算符", 值), ...]
+        支持的字段名：distance, training_type, training_plan, pool_length
+        支持的运算符：=, <, <=, >, >=
+        示例：[("distance", ">=", 1500), ("training_type", "=", "自由泳技术")]
+        """
+        from sqlalchemy.sql.operators import ge, gt, le, lt, eq
+
+        conditions = []
+        column_map = {
+            "distance": FactSwimTraining.distance_meters,
+            "training_type": DimTrainingTypes.training_type_name,
+            "training_plan": DimTrainingPlans.training_plan_name,
+            "pool_length": FactSwimTraining.pool_length
+        }
+        op_map = {
+            "=": eq,
+            "<": lt,
+            "<=": le,
+            ">": gt,
+            ">=": ge,
+        }
+        for field, op, value in filter_expr:
+            col = column_map.get(field)
+            if col is None:
+                raise ValueError(f"Unknown field: {field}")  # 忽略未知字段
+            compare_func = op_map.get(op)
+            if compare_func is None:
+                raise ValueError(f"Unknown operator: {op}")
+            # 构建比较表达式，例如 col >= value
+            conditions.append(compare_func(col, value))
+
+        return conditions
+    
+    def _query_heart_rate_zone_distribution(self, training_record_ids: list[str]) -> dict[str,str]:
+        """
+        查询心率区间分布
+        参数说明：
+        - training_record_ids: 训练记录ID列表
+        """
+        stmt = select(FactHeartRateZone).where(
+            FactHeartRateZone.training_record_id.in_(training_record_ids)
+        )
+        result = {}
+        for row in self._reader.scalars(stmt):
+            rid = row.training_record_id
+            zone_type = row.heart_rate_zone_type.value \
+                if isinstance(row.heart_rate_zone_type, Enum) \
+                    else row.heart_rate_zone_type
+            percentage = f"{row.zone_time_percentage}%"
+            if rid not in result:
+                result[rid] = f"{zone_type}:{percentage}"
+            else:
+                result[rid] += f",{zone_type}:{percentage}"
+            
         return result

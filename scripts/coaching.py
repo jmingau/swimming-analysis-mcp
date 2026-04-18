@@ -10,7 +10,6 @@ import click
 load_dotenv()
 
 from swim_mcp.servers.coaching import coaching
-coaching.disable(tags={"admin", "write"})
 app = coaching.http_app()
 
 

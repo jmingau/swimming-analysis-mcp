@@ -5,7 +5,10 @@ handlers/coaching/analysis.py
 """
 from fastmcp import Context
 from fastmcp.tools import tool
-from ...services.coaching_service import CoachingService
+from swim_mcp.services.coaching_service import CoachingService
+from swim_mcp.utils.elt import to_datetime
+from datetime import timedelta
+from typing import List, Tuple, Optional, Any
 from . import CoachingResponse
 
 
@@ -51,9 +54,12 @@ async def get_stroke_performance(
                 start_date,
                 end_date,
             )
-        except Exception as e:
+        except ValueError as e:
             response.success = False
             response.message = "查询失败！" + str(e)
+        except Exception:
+            response.success = False
+            response.message = "查询失败！系统错误"
 
     return response
 
@@ -98,9 +104,12 @@ async def get_training_type_performance(
                 start_date,
                 end_date,
             )
-        except Exception as e:
+        except ValueError as e:
             response.success = False
             response.message = "查询失败！" + str(e)
+        except Exception:
+            response.success = False
+            response.message = "查询失败！系统错误"
 
     return response
 
@@ -149,8 +158,134 @@ async def get_training_plan_performance(
                 start_date,
                 end_date
             )
-        except Exception as e:
+        except ValueError as e:
             response.success = False
             response.message = "查询失败！" + str(e)
+        except Exception:
+            response.success = False
+            response.message = "查询失败！"
+
+    return response
+
+
+@tool
+async def query_swimming_summary(
+    ctx: Context,
+    summary_type: str, 
+    start_date: str,
+    end_date: str = None
+) -> CoachingResponse:
+    """
+查询游泳训练的周度或月度汇总数据。
+- 周表(weekly_summary)：start_date为周一日期(如'2026-03-02')，可选end_date(为周日的日期)，返回该范围内的所有周记录。
+- 月表(monthly_summary)：start_date为月份第一天(如'2026-03-01')，可选end_date(也为月份第一天)，返回该范围内的所有月记录。
+
+Args:
+    summary_type: 汇总类型(weekly_summary/monthly_summary)
+    start_date: 查询的开始时间(YYYY-MM-DD)
+    end_date: 查询的结束时间(YYYY-MM-DD)，可选，不填则默认为start_date
+
+Return:
+    返回查询的记录，包含如下数据
+    {
+        "summary_type": 汇总信息列表
+    }
+    """
+    response = CoachingResponse(success=True, data=None, message="查询成功")
+    start = to_datetime(start_date)
+    if end_date is None:
+        if summary_type == "weekly_summary":
+            end_date = (start + timedelta(days=6)).strftime("%Y-%m-%d")
+        else:
+            end_date = start_date
+    end = to_datetime(end_date)
+    if start > end:
+        response.success = False
+        response.message = f"查询失败！查询的开始时间不能大于结束日期：{start_date} > {end_date}"
+        return response
+    if summary_type == "weekly_summary":
+        if start.weekday() != 0:
+            response.success = False
+            response.message = f"查询失败！周度查询的开始时间必须是周一：{start_date}"
+            return response
+        if end.weekday() != 6:
+            response.success = False
+            response.message = f"查询失败！周度查询的结束时间必须是周日：{end_date}"
+            return response
+    else:
+        if start.day != 1:
+            response.success = False
+            response.message = f"查询失败！月度查询的开始时间必须是月份第一天：{start_date}"
+            return response
+    
+    db_manager = ctx.lifespan_context.db
+    with db_manager.read_session() as session:
+        service = CoachingService(session)
+        try:
+            response.data = {summary_type: service.query_swimming_summary(
+                summary_type,
+                start_date,
+                end_date
+            )}
+        except ValueError as e:
+            response.success = False
+            response.message = "查询失败！" + str(e)
+        except Exception:
+            response.success = False
+            response.message = "查询失败！"
+
+    return response
+
+
+@tool
+async def get_swim_records(
+    ctx: Context,
+    start_date: str,
+    end_date: str,
+    stroke: str = None,
+    filter_expr: Optional[List[Tuple[str, str, Any]]] = None,
+    limit: int = 30
+) -> CoachingResponse:
+    """
+    获取游泳原始记录明细（每条训练的具体数据）
+    
+    适用场景：
+    - 查看某段时间内的具体训练记录
+    - 按距离、训练类型、训练计划、泳池长度等条件筛选
+    - 获取最近N次训练用于详细分析
+    
+    参数说明：
+    - start_date: 开始日期 YYYY-MM-DD
+    - end_date: 结束日期 YYYY-MM-DD
+    - stroke: 泳姿（自由泳/蛙泳/仰泳/蝶泳/混合泳），可选
+    - filter_expr: 额外过滤条件，格式为 [("字段名", "运算符", 值), ...]，可选
+        支持的字段名：distance, training_type, training_plan, pool_length
+        支持的运算符：=, <, <=, >, >=
+        示例：[("distance", ">=", 1500), ("training_type", "=", "自由泳技术")]
+    - limit: 最大返回记录数，默认20，最大50
+    
+    注意：如需泳姿或训练计划的整体汇总表现（总距离、平均心率等），请使用 get_stroke_performance 等汇总工具。
+    """
+    response = CoachingResponse(success=True, data=None, message="查询成功")
+    if limit > 50:
+        limit = 50
+
+    db_manager = ctx.lifespan_context.db
+    with db_manager.read_session() as session:
+        service = CoachingService(session)
+        try:
+            response.data = service.get_swimming_records(
+                start_date,
+                end_date,
+                strokes=[stroke] if stroke else None,
+                filter_expr=filter_expr,
+                limit=limit
+            )
+        except ValueError as e:
+            response.success = False
+            response.message = "查询失败！" + str(e)
+        except Exception:
+            response.success = False
+            response.message = "查询失败！"
 
     return response

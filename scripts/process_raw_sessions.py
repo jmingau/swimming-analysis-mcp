@@ -73,17 +73,14 @@ def main(start, end, env, cron):
                             llm_streaming=bool(os.getenv("SWIMMING_LLM_STREAMING", False)),
                             llm_batch_size=int(os.getenv("SWIMMING_LLM_BATCH_SIZE", 10))
     )
-    try:
-        result = elt_service.process_raw_sessions(start_date, end_date, batch_size=1000)
-        if cron and result.last_processed_record_date:
-            last_record_date = result.last_processed_record_date
-            cache.set("last_processed_date", last_record_date)
-            cache.set("next_processing_date", 
-                        (pd.to_datetime(last_record_date) + pd.Timedelta(days=1)).strftime("%Y-%m-%d")
-                        )
-        logger.info(f"Processed sessions from {start_date} to {end_date}, processed {result.processed} rows, skipped {result.skipped} rows.")
-    except Exception as e:
-        logger.error(f"Error processing sessions from {start_date} to {end_date}: {e}")
+    result = elt_service.process_raw_sessions(start_date, end_date, batch_size=1000)
+    if cron and result.last_processed_record_date:
+        last_record_date = result.last_processed_record_date
+        cache.set("last_processed_date", last_record_date)
+        cache.set("next_processing_date", 
+                    (pd.to_datetime(last_record_date) + pd.Timedelta(days=1)).strftime("%Y-%m-%d")
+                    )
+    logger.info(f"Processed sessions from {start_date} to {end_date}, processed {result.processed} rows, skipped {result.skipped} rows.")
 
 
 if __name__ == "__main__":

@@ -12,6 +12,8 @@ from ..db.models.processed_data import (
     DimTrainingPlans
 )
 from ..db.models import ProcessedData
+from typing import Any
+from enum import Enum
 
 
 class AdminService:
@@ -46,27 +48,66 @@ class AdminService:
         condition = [(getattr(model, key) == val) \
                      for key, val in filters.items() \
                         if hasattr(model, key)]
+        if not condition:
+            return 0
         update_values = dict(filter(lambda x: x[0] in model.__table__.columns, dim_data.items()))
         with self._db_manager.write_session() as session:
             stmt = stmt.where(*condition).values(update_values)
             result = session.execute(stmt)
             return result.rowcount
-        
 
-
-    def read(self, filters: dict) -> list[dict]:
+    def read(self, filters: list[tuple[str, str, Any]]) -> list[dict]:
         """
         读取维度数据
         """
         model = self._db_model
         stmt = select(model)
-        condition = [(getattr(model, key) == val) \
-                     for key, val in filters.items() \
-                        if hasattr(model, key)]
+        condition = self._get_filter(filters)
         with self._db_manager.read_session() as session:
             stmt = stmt.where(*condition)
-            result = session.execute(stmt)
-            return [row[0].to_dict() for row in result]
+            result = session.scalars(stmt)
+            excluded = self._excluded_return_columns() or []
+            return [row.to_dict(exclude=excluded) for row in result]
+        
+    def _get_filter(self, filter_expr: list[tuple[str, str, Any]]) -> list:
+        """
+        获取过滤条件
+        参数说明：
+        - filter_expr: 额外过滤条件，格式为 [("字段名", "运算符", 值), ...]
+        支持的运算符：=, in
+        示例：[("training_type_name", "=", "自由泳技术")]
+        """
+        from sqlalchemy.sql.operators import in_op, eq
+
+        conditions = []
+        op_map = {
+            "in": in_op,
+            "=": eq
+        }
+        model = self._db_model
+        for field, op, value in filter_expr:
+            col = getattr(model, field) if hasattr(model, field) else None
+            if col is None:
+                raise ValueError(f"Invalid field name: {field}")
+            compare_func = op_map.get(op)
+            if compare_func is None:
+                raise ValueError(f"Invalid operator: {op}")
+            # 构建比较表达式，例如 col = value
+            conditions.append(compare_func(col, value))
+
+        return conditions
+        
+    def _excluded_return_columns(self) -> list[str]:
+        """
+        获取不返回的列
+        """
+        pass
+
+    def read_by_names(self, names: list[str]) -> list[dict]:
+        """
+        按名称读取维度数据
+        """
+        pass
 
     def get_table_meta(self) -> dict:
         """
@@ -83,6 +124,23 @@ class SwimCombinationsService(AdminService):
     def _get_db_model(self) -> ProcessedData:
         return DimSwimCombinations
     
+    def _excluded_return_columns(self) -> list[str]:
+        return ["combination_id", "created_at"]
+    
+    def read_by_names(self, names: list[str]) -> list[dict]:
+        stmt = select(
+            DimSwimCombinations.combination_name.label("name"),
+            DimSwimCombinations.description
+        )
+        result = []
+        with self._db_manager.read_session() as session:
+            if names:
+                stmt = stmt.where(DimSwimCombinations.combination_name.in_(names))
+            for row in session.execute(stmt).mappings():
+                result.append(dict(row))
+
+        return result
+    
 
 class SwimTrainTypeService(AdminService):
     """
@@ -91,6 +149,29 @@ class SwimTrainTypeService(AdminService):
     def _get_db_model(self) -> ProcessedData:
         return DimTrainingTypes
     
+    def _excluded_return_columns(self) -> list[str]:
+        return ["training_type_id", "created_at"]
+    
+    def read_by_names(self, names):
+        stmt = select(
+            DimTrainingTypes.training_type_name.label("name"),
+            DimTrainingTypes.activity_category.label("category"),
+            DimTrainingTypes.training_purpose.label("purpose"),
+            DimTrainingTypes.intensity_level.label("intensity"),
+            DimTrainingTypes.target_heart_rate_range.label("target_hr_zone"),
+            DimTrainingTypes.typical_distance_range.label("distance_range"),
+            DimTrainingTypes.standard_rest_time.label("rest_range_seconds"),
+            DimTrainingTypes.description
+        )
+        result = []
+        with self._db_manager.read_session() as session:
+            if names:
+                stmt = stmt.where(DimTrainingTypes.training_type_name.in_(names))
+            for row in session.execute(stmt).mappings():
+                result.append({k: (v.value if isinstance(v, Enum) else v) for k,v in row.items()})
+
+        return result
+    
 
 class SwimTrainPlanService(AdminService):
     """
@@ -98,6 +179,27 @@ class SwimTrainPlanService(AdminService):
     """
     def _get_db_model(self) -> ProcessedData:
         return DimTrainingPlans
+    
+    def _excluded_return_columns(self) -> list[str]:
+        return ["training_plan_id", "created_at", "updated_at"]
+    
+    def read_by_names(self, names: list[str]):
+        stmt = select(
+            DimTrainingPlans.training_plan_name.label("name"),
+            DimTrainingPlans.plan_status.label("status"),
+            DimTrainingPlans.start_date.label("start_at"),
+            DimTrainingPlans.end_date.label("end_at"),
+            DimTrainingPlans.weeks.label("plan_week"),
+            DimTrainingPlans.description
+        )
+        result = []
+        with self._db_manager.read_session() as session:
+            if names:
+                stmt = stmt.where(DimTrainingPlans.training_plan_name.in_(names))
+            for row in session.execute(stmt).mappings():
+                result.append({k: (v.value if isinstance(v, Enum) else v) for k,v in row.items()})
+
+        return result
     
 
 def get_dim_service(db_manager: DatabaseManager, dim_table: str) -> AdminService:

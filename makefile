@@ -76,26 +76,3 @@ reset-db:
 		uv run python scripts/init_db.py; \
 		echo "✓ Database reset complete"; \
 	fi
-
-# Seed all fixtures
-seed-fixtures:
-	uv run python scripts/seed_data.py
-
-# Load specific fixture
-load-fixture:
-	@read -p "Fixture name: " fixture; \
-	uv run python scripts/load_fixture.py $$fixture
-
-# Load all fixtures
-load-all-fixtures:
-	uv run python scripts/load_fixture.py --all
-
-# Export current data to fixtures (for backup/update)
-export-fixtures:
-	@echo "Exporting fixtures from database..."
-	uv run python scripts/export_fixtures.py
-	@echo "✓ Fixtures exported to src/swim_mcp/db/fixtures/"
-
-# Complete database setup
-init-db-full: init-db seed-fixtures
-	@echo "✓ Database initialized and seeded!"

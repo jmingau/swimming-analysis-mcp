@@ -41,9 +41,6 @@ class SwimSegmentParser:
     """
     分段数据提取器
     """
-    def __int__(self, api_key: str, base_url: str, 
-                model_name: str, is_stream: bool = False):
-        pass
 
     def extract(self, records: List[SwimRecordsParam]) -> List:
         pass
@@ -91,44 +88,23 @@ class SwimSegmentParser:
         return batch_input
 
 
-class OpenAISwimSegmentParser(SwimSegmentParser):
+class OpenAIHandler:
     """
-    兼容OpenAI 模型分段数据提取器
+    兼容OpenAI 模型工具函数
     """
-    
     def __init__(self, api_key: str, base_url: str, 
                  model_name: str, is_stream: bool = False):
         self._openai_client = OpenAI(api_key=api_key, base_url=base_url)
         self._model_name = model_name
         self._is_stream_request = is_stream
     
-    def extract(self, records: List[SwimRecordsParam]) -> List:
+    def _get_tool_call(self, completion):
         """
-        """
-        function_schema = self._function_schema()
-        response = self._openai_client.chat.completions.create(
-            model=self._model_name,
-            messages=[
-                {"role": "system", "content": self._system_prompt()},
-                {"role": "user", "content": self._input_prompt(records)}
-            ],
-            tools=[{"type": "function", "function": function_schema}],
-            tool_choice={"type": "function", "function": {"name": function_schema["name"]}},
-            stream = self._is_stream_request,
-            temperature=0
-        )
+        获取工具调用
 
-        return self._get_segments(response)
-
-    def _get_segments(self, completion) -> List:
-        """
-        获取LLM返回的分段信息
         Arguments:
             completion: ChatCompletion | Stream[ChatCompletionChunk], completion from LLM
-        Returns:
-            segments: List[SwimSegmentData] | [] 
         """
-        segments = []
         tool_calls = {}
         if self._is_stream_request:
             for chunk in completion:
@@ -137,24 +113,15 @@ class OpenAISwimSegmentParser(SwimSegmentParser):
                     continue
                 delta = chunk.choices[0].delta
                 if delta.tool_calls:
-                    tool_calls = self._get_tool_calls(delta.tool_calls, tool_calls)
+                    tool_calls = self._get_delta_tool_calls(delta.tool_calls, tool_calls)
         else:
             assistant_output = completion.choices[0].message
             if hasattr(assistant_output, "tool_calls") and assistant_output.tool_calls is not None:
                 tool_calls = completion.choices[0].message.tool_calls
-
-        if tool_calls:
-            arguments = json.loads(tool_calls[0].function.arguments)
-            raw_segments = arguments.get("segments", [])
-            for s in raw_segments:
-                distance = int(s.get('segment_distance_meters', 0))
-                duration = float(s.get('segment_duration_seconds', 0))
-                if duration > 0 and distance >= 0:
-                    segments.append(s)
-
-        return segments
+        
+        return tool_calls.get(0, None)
     
-    def _get_tool_calls(self, delta_tool_calls, tool_calls: dict) -> dict:
+    def _get_delta_tool_calls(self, delta_tool_calls, tool_calls: dict) -> dict:
         """
         处理流式输出的工具调用
         Arguments:
@@ -171,6 +138,57 @@ class OpenAISwimSegmentParser(SwimSegmentParser):
             else:
                 tool_calls[tool.index] = tool
         return tool_calls
+
+
+class OpenAISwimSegmentParser(SwimSegmentParser, OpenAIHandler):
+    """
+    兼容OpenAI 模型分段数据提取器
+    """
+    
+    def __init__(self, api_key: str, base_url: str, 
+                 model_name: str, is_stream: bool = False):
+        super().__init__(api_key, base_url, model_name, is_stream)
+    
+    def extract(self, records: List[SwimRecordsParam]) -> List:
+        """
+        """
+        function_schema = self._function_schema()
+        response = self._openai_client.chat.completions.create(
+            model=self._model_name,
+            messages=[
+                {"role": "system", "content": self._system_prompt()},
+                {"role": "user", "content": self._input_prompt(records)}
+            ],
+            tools=[{"type": "function", "function": function_schema}],
+            tool_choice={"type": "function", "function": {"name": function_schema["name"]}},
+            stream = self._is_stream_request,
+            extra_body={"enable_thinking": False},
+            temperature=0
+        )
+
+        return self._get_segments(response)
+
+    def _get_segments(self, completion) -> List:
+        """
+        获取LLM返回的分段信息
+        Arguments:
+            completion: ChatCompletion | Stream[ChatCompletionChunk], completion from LLM
+        Returns:
+            segments: List[SwimSegmentData] | [] 
+        """
+        segments = []
+        _choice = self._get_tool_call(completion)
+        if _choice is None:
+            return segments
+        arguments = json.loads(_choice.function.arguments)
+        raw_segments = arguments.get("segments", [])
+        for s in raw_segments:
+            distance = int(s.get('segment_distance_meters', 0))
+            duration = float(s.get('segment_duration_seconds', 0))
+            if duration > 0 and distance >= 0:
+                segments.append(s)
+
+        return segments
     
     def _function_schema(self):
         # 定义函数 schema，匹配 SwimSegmentDataList 结构
@@ -216,3 +234,127 @@ class LangchainSwimSegmentParser(SwimSegmentParser):
     """
     使用 Langchain 框架解析泳段数据（保留，因暂时没有加载Langchain依赖，暂不使用）
     """
+
+
+# ------------------------------
+# 月度分析
+# ------------------------------
+class MonthRecordsParam(TypedDict):
+    full_date: str # 游泳记录ID
+    style_name: str
+    medley_style_name: str
+    distance_meters: str
+    total_duration_seconds: str
+    avg_pace_seconds_per_100m: str
+    swolf_raw: str
+    swolf_normalized_25m: str
+    avg_heart_rate: str
+    stroke_rate: str
+    stroke_distance: str
+    pool_length: str
+    personal_feeling: str
+    training_type_name: str
+    training_purpose: str
+    training_plan_name: str
+
+
+class MonthlyAnalysisResult(TypedDict):
+    pace_trend_analysis: str
+    progress_highlights: str
+    existing_issues: str
+
+
+class MonthlyAnalyzer:
+    """
+    月度分析
+    """
+    def analyze(self, records: List[MonthRecordsParam]) -> MonthlyAnalysisResult:
+        pass
+
+    def _system_prompt(self):
+        return """
+你是游泳教练，分析中年业余爱好者月度数据。基于数据，不臆测。
+
+输入：日期、泳姿、距离(m)、用时(s)、配速(s/100m)、心率、SWOLF、池长、划频、划距(cm)、感受、训练类型。
+
+分析原则：
+- 趋势：对比月初/月末主要泳姿的配速、SWOLF、心率。
+- 亮点：成绩突破、SWOLF降、划距增、耐力升、心率降、感受变好。
+- 隐患：训练<2次/周或间隔>5天、配速不稳、心率异常、SWOLF升、持续费力。
+- 语言：鼓励、建设性，用“可改进”代替负面词。
+
+输出函数 analyze_monthly_swim_training 三个字段：
+- pace_trend_analysis（≤180字符）
+- progress_highlights（≤180字符）
+- existing_issues（≤180字符）
+
+严格遵守字数限制，超出将截断。
+"""
+
+    def _input_prompt(self, records: List[MonthRecordsParam]):
+        # 构建批量输入文本
+        lines = []
+        for r in records:
+            lines.append(
+                f"日期:{r['full_date']} | 泳姿:{r['style_name']} | 混合:{r['medley_style_name']} | "
+                f"距离:{r['distance_meters']} | 用时:{r['total_duration_seconds']} | 配速:{r['avg_pace_seconds_per_100m']} | "
+                f"心率:{r['avg_heart_rate']} | SWOLF:{r['swolf_raw']} | 池长:{r['pool_length']} | "
+                f"划频:{r['stroke_rate']} | 划距:{r['stroke_distance']} | 感受:{r['personal_feeling']} | "
+                f"训练类型:{r['training_type_name']}(目的: {r['training_purpose']}) | 训练计划:{r['training_plan_name']}"
+            )
+        return "\n".join(lines)
+
+
+class OpenAIMonthlyAnalyzer(MonthlyAnalyzer, OpenAIHandler):
+    """
+    使用 OpenAI 兼容方式进行月度分析
+    """
+    def analyze(self, records: List[MonthRecordsParam]) -> MonthlyAnalysisResult:
+        function_schema = self._function_schema()
+        response = self._openai_client.chat.completions.create(
+            model=self._model_name,
+            messages=[
+                {"role": "system", "content": self._system_prompt()},
+                {"role": "user", "content": self._input_prompt(records)}
+            ],
+            tools=[{"type": "function", "function": function_schema}],
+            tool_choice={"type": "function", "function": {"name": function_schema["name"]}},
+            stream = self._is_stream_request,
+            extra_body={"enable_thinking": False},
+            temperature=0
+        )
+
+        tool_call = self._get_tool_call(response)
+        if tool_call is None:
+            return MonthlyAnalysisResult(
+                pace_trend_analysis="",
+                progress_highlights="",
+                existing_issues=""
+            )
+        args = json.loads(tool_call.function.arguments)
+        return MonthlyAnalysisResult(args)
+    
+    def _function_schema(self):
+        # 定义函数 schema，匹配  结构
+        return {
+            "name": "analyze_monthly_swim_training",
+            "description": "分析月度游泳训练记录，输出配速趋势分析、进步亮点和存在问题",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "pace_trend_analysis": {
+                        "type": "string",
+                        "description": "配速趋势分析，描述本月配速的整体变化（提升/下降/稳定），以及可能的原因（技术进步、耐力变化、状态波动等）"
+                    },
+                    "progress_highlights": {
+                        "type": "string",
+                        "description": "进步亮点，列出本月最重要的1-3个突破，例如成绩刷新、SWOLF降低、划距增加、完成更长距离、心率效率提高等"
+                    },
+                    "existing_issues": {
+                        "type": "string",
+                        "description": "存在问题，指出需要改进的地方，例如训练频率不足、间隔过长、配速不稳定、技术短板、主观感受欠佳等"
+                    }
+                },
+                "required": ["pace_trend_analysis", "progress_highlights", "existing_issues"]
+            }
+        }

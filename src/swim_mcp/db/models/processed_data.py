@@ -63,7 +63,7 @@ class DimDate(ProcessedData):
             6: SeasonEnum.SUMMER, 7: SeasonEnum.SUMMER, 8: SeasonEnum.SUMMER,
             9: SeasonEnum.AUTUMN, 10: SeasonEnum.AUTUMN, 11: SeasonEnum.AUTUMN,
         }
-        week_day = full_date.isoweekday()
+        _, week, week_day = full_date.isocalendar()
         month = full_date.month
         return {
             'full_date': full_date,
@@ -71,7 +71,7 @@ class DimDate(ProcessedData):
             'quarter': (month - 1) // 3 + 1,
             'month': month,
             'month_name': full_date.strftime('%B'),
-            'week_of_year': full_date.isocalendar()[1],
+            'week_of_year': week,
             'day_of_month': full_date.day,
             'day_of_week': week_day,
             'weekday_name': _WEEKDAY_NAMES_ZH[week_day],
@@ -99,6 +99,9 @@ class DimPools(ProcessedData):
 class DimSwimCombinations(ProcessedData):
     """Swim combinations dimension table"""
     __tablename__ = 'dim_swim_combinations'
+    __table_args__ = (
+        UniqueConstraint('combination_name', name='dim_swim_combinations_combination_name_key'),
+    )
     
     combination_id = Column(Integer, primary_key=True, autoincrement=True, comment='组合ID')
     combination_name = Column(String(50), nullable=False, comment='组合名称')

@@ -6,89 +6,358 @@ handlers/coaching/admin.py
 """
 
 from fastmcp.tools import tool
-from fastmcp.resources import resource
 from fastmcp import Context
-from ...services.admin_service import get_dim_service
+from swim_mcp.services.admin_service import get_dim_service
+from swim_mcp.utils.elt import to_datetime
+from . import CoachingResponse
 
 
 @tool(tags={"admin", "write"})
-async def add_dimension_data(
+async def add_swim_medley_style(
     ctx: Context,
-    dimension_table: str,
-    data: list[dict]
-):
+    name: str,
+    description: str = ""
+) -> CoachingResponse:
     """
-    添加游泳维度数据
-    
-    支持的维度表包括：
-    - swim_combinations: 游泳组合维度表
-    - swim_train_type: 游泳训练类型维度表
-    - swim_train_plan: 游泳训练计划维度表
+    添加混合泳组合数据（如“自蛙”、“蝶仰”等）
     
     Args:
-        dimension_table: 目标维度表名称 (e.g., 'swim_combinations')
-        data: 待插入的数据列表，每项为包含字段值的字典
+        name: 组合名称 (e.g., '自蛙(100+50)')
+        description: 组合介绍内容
     """
+    response = CoachingResponse(success=True, data=None, message="操作成功")
     db_manager = ctx.lifespan_context.db
-    dim_service = get_dim_service(db_manager, dimension_table)
-    result = dim_service.create(data)
-    return f"插入{result}条维度数据到维度表{dimension_table}"
+    dimension_table = "swim_combinations"
+    data = [
+        {
+            "combination_name": name,
+            "description": description
+        }
+    ]
+    try:
+        dim_service = get_dim_service(db_manager, dimension_table)
+        dim_service.create(data)
+        response.data = f"成功添加混合泳组合 '{name}'"
+    except Exception as e:
+        response.success = False
+        response.message = "操作失败！" 
+    
+    return response
 
 
 @tool(tags={"admin", "write"})
-async def update_dimension_data(
+async def update_swim_medley_style(
     ctx: Context,
-    dimension_table: str,
-    data: dict,
-    filters: dict
-):
+    name: str,
+    description: str
+) -> CoachingResponse:
     """
-    更新游泳维度数据
+    根据组合名称更新游泳组合维度数据
 
-    支持的维度表包括：
-    - swim_combinations: 游泳组合维度表
-    - swim_train_type: 游泳训练类型维度表
-    - swim_train_plan: 游泳训练计划维度表
+    Args:
+        name: 查询的组合名称 (e.g., '自蛙(100+50)')
+        description: 组合介绍内容
     """
+    response = CoachingResponse(success=True, data=None, message="操作成功")
     db_manager = ctx.lifespan_context.db
-    dim_service = get_dim_service(db_manager, dimension_table)
-    result = dim_service.update(data, filters)
-    return f"更新{result}条维度表{dimension_table}的数据"
+    dimension_table = "swim_combinations"
+    try:
+        filters = {"combination_name": name}
+        dim_service = get_dim_service(db_manager, dimension_table)
+        result = dim_service.update({"description": description}, filters)
+        if result == 0:
+            response.success = False
+            response.data = "没有匹配的记录"
+            return response
+        response.data = f"成功更新 '{name}' 的内容"
+    except Exception as e:
+        response.success = False
+        response.message = "操作失败！" + str(e)
+
+    return response
 
 
 @tool(tags={"admin", "read"})
-async def read_dimension_data(
+async def get_swim_medley_styles(
     ctx: Context,
-    dimension_table: str,
-    filters: dict = {}
-) -> list[dict]:
+    names: list[str] = None
+) -> CoachingResponse:
     """
-    读取游泳维度数据
+    读取游泳混合泳组合数据
 
-    支持的维度表包括：
-    - swim_combinations: 游泳组合维度表
-    - swim_train_type: 游泳训练类型维度表
-    - swim_train_plan: 游泳训练计划维度表
+    Args:
+        names: 混合泳组合名称列表, 不传则返回所有
     """
+    response = CoachingResponse(success=True, data=None, message="操作成功")
     db_manager = ctx.lifespan_context.db
-    dim_service = get_dim_service(db_manager, dimension_table)
-    result = dim_service.read(filters or {})
-    return result
+    dimension_table = "swim_combinations"
+    try:
+        dim_service = get_dim_service(db_manager, dimension_table)
+        response.data = dim_service.read_by_names(names)
+    except Exception:
+        response.success = False
+        response.message = "操作失败！"
+    
+    return response
 
 
-@resource(
-        uri="meta://table/{table_name}",
-        tags={"admin", "read", "meta"}
-        )
-async def get_table_meta(ctx: Context, table_name: str) -> dict:
+@tool(tags={"admin", "write"})
+async def add_training_type(
+    ctx: Context,
+    name: str,
+    category: str,
+    purpose: str,
+    intensity: str,
+    target_hr_zone: str = "", 
+    distance_range: str = "",
+    rest_range_seconds: str = "",
+    description: str = ""
+) -> CoachingResponse:
     """
-    获取维度表的表元信息
-
-    支持的维度表包括：
-    - swim_combinations: 游泳组合维度表
-    - swim_train_type: 游泳训练类型维度表
-    - swim_train_plan: 游泳训练计划维度表
+    添加训练类型维度数据
+    
+    Args:
+        name: 训练类型名称 (e.g., '自由泳技术')
+        category: 活动大类（热身、持续游、练习、放松、其他）
+        purpose: 训练目的（热身激活、技术打磨、耐力巩固、阈值提升、速度冲刺、积极恢复、测试评估、综合训练）
+        intensity: 训练强度（R1-轻松恢复、R2-有氧耐力、R3-阈值发展、R4-最大摄氧、R5-速度爆发）
+        target_hr_zone: 目标心率区间
+        distance_range: 训练距离范围
+        rest_range_seconds: 休息时间范围
+        description: 介绍内容
     """
+    response = CoachingResponse(success=True, data=None, message="操作成功")
     db_manager = ctx.lifespan_context.db
-    dim_service = get_dim_service(db_manager, table_name)
-    return dim_service.get_table_meta()
+    dimension_table = "swim_train_type"
+    data = [{
+        "training_type_name": name,
+        "activity_category": category,
+        "training_purpose": purpose,
+        "intensity_level": intensity,
+        "target_heart_rate_range": target_hr_zone,
+        "typical_distance_range": distance_range,
+        "standard_rest_time": rest_range_seconds,
+        "description": description,
+    }]
+    try:
+        dim_service = get_dim_service(db_manager, dimension_table)
+        dim_service.create(data)
+        response.data = f"成功添加训练类型 '{name}'"
+    except Exception:
+        response.success = False
+        response.message = "操作失败！" 
+    
+    return response
+
+
+@tool(tags={"admin", "write"})
+async def update_training_type(
+    ctx: Context,
+    name: str,
+    category: str = None,
+    purpose: str = None,
+    intensity: str = None,
+    target_hr_zone: str = None, 
+    distance_range: str = None,
+    rest_range_seconds: str = None,
+    description: str = None
+) -> CoachingResponse:
+    """
+    根据名称更新训练类型维度数据
+
+    Args:
+        name: 查询的训练类型名称
+        category: 活动大类（热身、持续游、练习、放松、其他）,
+        purpose: 训练目的（热身激活、技术打磨、耐力巩固、阈值提升、速度冲刺、积极恢复、测试评估、综合训练）,
+        intensity: 训练强度（R1-轻松恢复、R2-有氧耐力、R3-阈值发展、R4-最大摄氧、R5-速度爆发）,
+        target_hr_zone: 目标心率区间,
+        distance_range: 训练距离范围,
+        rest_range_seconds: 休息时间范围,
+        description: 介绍内容
+    """
+    response = CoachingResponse(success=True, data=None, message="操作成功")
+    db_manager = ctx.lifespan_context.db
+    dimension_table = "swim_train_type"
+    try:
+        filters = {"training_type_name": name}
+        data = {}
+        field_map = {
+            "activity_category": category,
+            "training_purpose": purpose,
+            "intensity_level": intensity,
+            "target_heart_rate_range": target_hr_zone,
+            "typical_distance_range": distance_range,
+            "standard_rest_time": rest_range_seconds,
+            "description": description,
+        }
+        data = {k: v for k, v in field_map.items() if v}
+        if not data:
+            response.success = False
+            response.data = "没有提供任何更新字段"
+            return response
+        dim_service = get_dim_service(db_manager, dimension_table)
+        result = dim_service.update(data, filters)
+        if result == 0:
+            response.success = False
+            response.data = "没有匹配的记录"
+            return response
+        response.data = f"成功更新 '{name}' 的内容"
+    except Exception:
+        response.success = False
+        response.message = "操作失败！"
+
+    return response
+
+
+@tool(tags={"admin", "read"})
+async def get_training_types(
+    ctx: Context,
+    names: list[str] = None
+) -> CoachingResponse:
+    """
+    读取训练类型数据
+
+    Args:
+        names: 训练类型名称列表, 不传则返回所有
+    """
+    response = CoachingResponse(success=True, data=None, message="操作成功")
+    db_manager = ctx.lifespan_context.db
+    dimension_table = "swim_train_type"
+    try:
+        dim_service = get_dim_service(db_manager, dimension_table)
+        response.data = dim_service.read_by_names(names)
+    except KeyError as e:
+        response.success = False
+        response.message = "操作失败！" + str(e)
+    except Exception:
+        response.success = False
+        response.message = "操作失败！"
+    
+    return response
+
+
+@tool(tags={"admin", "write"})
+async def add_training_plan(
+    ctx: Context,
+    name: str,
+    status: str,
+    start_at: str,
+    end_at: str = None,
+    plan_week: str = "0（无设定）", 
+    description: str = ""
+) -> CoachingResponse:
+    """
+    添加训练计划维度数据
+    
+    Args:
+        name: str(50) 训练计划名称
+        status:	enum 计划状态（进行中、暂停、结束）
+        start_at: 计划开始日期
+        end_at:	计划结束日期
+        plan_week: str 计划周数
+        description: str(2500) 计划内容
+    """
+    response = CoachingResponse(success=True, data=None, message="操作成功")
+    db_manager = ctx.lifespan_context.db
+    dimension_table = "swim_train_plan"
+    data = [{
+        "training_plan_name": name,
+        "plan_status": status,
+        "start_date": to_datetime(start_at).date(),
+        "end_date": to_datetime(end_at).date() if end_at else None,
+        "weeks": plan_week,
+        "description": description,
+    }]
+    try:
+        dim_service = get_dim_service(db_manager, dimension_table)
+        dim_service.create(data)
+        response.data = f"成功添加训练计划 '{name}'"
+    except ValueError as e:
+        response.success = False
+        response.message = "操作失败！" + str(e)
+    except Exception:
+        response.success = False
+        response.message = "操作失败！" 
+    
+    return response
+
+
+@tool(tags={"admin", "write"})
+async def update_training_plan(
+    ctx: Context,
+    name: str,
+    status: str = None,
+    start_at: str = None,
+    end_at: str = None,
+    plan_week: str = None,
+    description: str = None
+) -> CoachingResponse:
+    """
+    根据名称更新训练计划维度数据
+
+    Args:
+        name: 查询的计划名称
+        status:	计划状态（进行中、暂停、结束）
+        end_at:	计划结束日期
+        plan_week: 训练计划周数
+        description: str(2500) 计划内容
+    """
+    response = CoachingResponse(success=True, data=None, message="操作成功")
+    db_manager = ctx.lifespan_context.db
+    dimension_table = "swim_train_plan"
+    try:
+        filters = {"training_plan_name": name}
+        field_map = {
+            "plan_status": status,
+            "start_date": to_datetime(start_at).date() if start_at else None,
+            "end_date": to_datetime(end_at).date() if end_at else None,
+            "weeks": plan_week,
+            "description": description,
+        }
+        data = {k: v for k, v in field_map.items() if v}
+        if not data:
+            response.success = False
+            response.data = "没有提供任何更新字段"
+            return response
+        dim_service = get_dim_service(db_manager, dimension_table)
+        result = dim_service.update(data, filters)
+        if result == 0:
+            response.success = False
+            response.data = "没有匹配的记录"
+            return response
+        response.data = f"成功更新 '{name}' 的内容"
+    except ValueError as e:
+        response.success = False
+        response.message = "操作失败！" + str(e)
+    except Exception as e:
+        response.success = False
+        response.message = "操作失败！"
+
+    return response
+
+
+@tool(tags={"admin", "read"})
+async def get_training_plans(
+    ctx: Context,
+    names: list[str] = None
+) -> CoachingResponse:
+    """
+    读取训练计划数据
+
+    Args:
+        names: 训练计划名称列表, 不传则返回所有
+    """
+    response = CoachingResponse(success=True, data=None, message="操作成功")
+    db_manager = ctx.lifespan_context.db
+    dimension_table = "swim_train_plan"
+    try:
+        dim_service = get_dim_service(db_manager, dimension_table)
+        response.data = dim_service.read_by_names(names)
+    except ValueError as e:
+        response.success = False
+        response.message = "操作失败！" + str(e)
+    except Exception as e:
+        response.success = False
+        response.message = "操作失败！" 
+    
+    return response

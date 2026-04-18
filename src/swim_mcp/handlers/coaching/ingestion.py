@@ -13,7 +13,7 @@ from fastmcp import Context
 from fastmcp.tools import tool
 from typing_extensions import TypedDict
 from datetime import datetime
-from ...services.elt_service import ELTService
+from swim_mcp.services.elt_service import ELTService
 from . import CoachingResponse
 
 
@@ -47,58 +47,12 @@ class SwimSession(TypedDict):
 
 
 @tool
-async def process_pending_sessions(
-    ctx: Context,
-    start_date: str = None,
-    end_date: str = None
-) -> CoachingResponse:
-    """
-    Run the ETL pipeline: transforms raw swim sessions into the analytical model.
-
-    Picks up sessions from raw_data that haven't been processed yet,
-    then populates fact_swim_training, fact_heart_rate_zone, and dim_date.
-
-    Use this after recording new sessions, or to do a full historical sync.
-    Do NOT use for querying or analysis — use coaching tools for that.
-
-    Args:
-        start_date:      ISO date "YYYY-MM-DD". Defaults to all-time if omitted.
-        end_date:        ISO date "YYYY-MM-DD". Defaults to today if omitted.
-
-    Returns:
-        CoachingResponse{
-            success: bool,
-            data: ETLResult,  ← result of sessions processed
-            message: str      ← human-readable summary
-        }
-    """
-    response = CoachingResponse(success=True, data=None, message="数据处理成功")
-    elt_service = ELTService(
-        db_manager=ctx.lifespan_context.db,
-        llm_api_key=ctx.lifespan_context.config.llm_api_key,
-        llm_base_url=ctx.lifespan_context.config.llm_base_url,
-        llm_model_name=ctx.lifespan_context.config.llm_model_name,
-        llm_streaming=ctx.lifespan_context.config.llm_streaming,
-        llm_batch_size=ctx.lifespan_context.config.llm_batch_size
-    )
-    
-    try:
-        response.data = elt_service.process_raw_sessions(start_date, end_date, batch_size=1000)
-    except Exception as e:
-        response.success = False
-        response.message = "数据处理失败！" + str(e)
-
-    return response
-
-
-@tool
 async def record_swim_session(
     ctx: Context,
     swim_sessions: list[SwimSession]
 ) -> CoachingResponse:
     """
     Record new swim sessions into raw_data. Does NOT process it yet.
-    Call process_pending_sessions afterwards to push it into the analytical model.
 
     Args:
         swim_sessions: list[SwimSession], SwimSession is a object with the following fields:
@@ -144,8 +98,11 @@ async def record_swim_session(
 
     try:
         response.data = elt_service.upload_raw_sessions(swim_sessions, chunk_size=1000)
-    except Exception as e:
+    except ValueError as e:
         response.success = False
         response.message = "登记失败！" + str(e)
+    except Exception:
+        response.success = False
+        response.message = "登记失败！系统错误"
     
     return response
