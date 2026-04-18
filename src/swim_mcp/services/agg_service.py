@@ -86,6 +86,8 @@ class AggService:
                                                         label="right",
                                                         closed="right"):
                 week_start = week_end - pd.Timedelta(days=6)
+                if week_group.empty:
+                    continue
                 total_distance = sum(week_group["distance_meters"])
                 total_duration = sum(week_group["total_duration_seconds"])
                 summary = {
@@ -95,7 +97,7 @@ class AggService:
                     "total_distance": total_distance,
                     "total_duration": total_duration,
                     "total_calories": sum(week_group["calories_burned"]),
-                    "avg_pace": round(total_duration/total_distance/100, 2),
+                    "avg_pace": round(total_duration/total_distance/100, 2) if total_distance > 0 else 0.0,
                     "avg_heart_rate": round(week_group["avg_heart_rate"].mean()),
                     "training_frequency": week_group["full_date"].nunique(),
                     "main_stroke_distribution": {},
@@ -107,7 +109,6 @@ class AggService:
                         "total_duration": sum(sub_group["total_duration_seconds"])
                     }
                 result.append(summary)
-        
         return result
 
     def generate_monthly_summary(self, start_date: date, end_date: date) -> AggResult:
@@ -146,6 +147,8 @@ class AggService:
                                                         on="full_date",
                                                         label="right",
                                                         closed="right"):
+                if month_group.empty:
+                    continue
                 month_start = date(month_end.year, month_end.month, 1)
                 total_sessions = len(month_group)
                 month_weeks = month_end.day // 7
