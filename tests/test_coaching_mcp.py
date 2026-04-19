@@ -18,29 +18,27 @@ import pytest
 import os
 
 
-@dataclass
-class ConfigContext:
-    """
-    Application configuration.
-    """
-    llm_api_key: str
-    llm_base_url: str
-    llm_model_name: str
-    llm_batch_size: int
-    llm_streaming: bool = False
-
-
-@dataclass
-class AppContext:
-    db: DatabaseManager
-    config: ConfigContext
-
-
 current_dir = Path(__file__).parent
-swim_mcp_dir = current_dir.parent / "src/swim_mcp"
+
 
 @pytest.fixture
 async def main_mcp_client(db_manager):
+    @dataclass
+    class ConfigContext:
+        """
+        Application configuration.
+        """
+        llm_api_key: str
+        llm_base_url: str
+        llm_model_name: str
+        llm_batch_size: int
+        llm_streaming: bool = False
+
+
+    @dataclass
+    class AppContext:
+        db: DatabaseManager
+        config: ConfigContext
     
     @lifespan
     async def db_lifespan(server: FastMCP):
@@ -55,21 +53,16 @@ async def main_mcp_client(db_manager):
             llm_streaming=bool(os.getenv("SWIMMING_LLM_STREAMING", False))
         )
         yield AppContext(db=db_manager, config=config)
-    
+
+    swim_mcp_dir = current_dir.parent / "src/swim_mcp"
     coaching = FastMCP("coaching_test", lifespan=db_lifespan,
                        providers=[FileSystemProvider(swim_mcp_dir / "handlers/coaching")])
     async with Client(transport=FastMCPTransport(coaching)) as mcp_client:
         yield mcp_client
 
 
-async def test_list_tools(main_mcp_client: Client[FastMCPTransport]):
-    list_tools = await main_mcp_client.list_tools()
-
-    assert len(list_tools) > 0
-
-
-def read_swimming_data(file_path: str, sheet_name: str,
-                    start_date: str, end_date: str) -> list[dict]:
+@pytest.fixture
+def get_swim_raw_data():
     import pandas as pd
 
     mapping = {
@@ -100,31 +93,35 @@ def read_swimming_data(file_path: str, sheet_name: str,
         "练习项目": "training_type",
         "练习计划": "training_plan"
         }
-    with open(file_path, "rb") as f:
-        df = pd.read_excel(f, sheet_name=sheet_name, usecols=mapping.keys())
+    file_path = current_dir / "data/swimming_data_sample.csv"
+    with open(file_path, "r") as f:
+        df = pd.read_csv(f, usecols=mapping.keys(), parse_dates=["日期"])
         df.rename(columns=mapping, inplace=True)
-        numexpr = f"record_date >= '{start_date}' & record_date <= '{end_date} 23:59:59'"
-        _query = df.query(numexpr)
-        _query['record_date'] = _query['record_date'].dt.strftime("%Y-%m-%d %H:%M:%S")
-        _query = _query.where(pd.notna(_query), None)
-        return _query.to_dict(orient="records")
+        datas = df.to_dict(orient="records")
+        start_date = (df["record_date"].min()).strftime("%Y-%m-%d")
+        end_date = (df["record_date"].max()).strftime("%Y-%m-%d")
+
+    return datas, start_date, end_date
 
 
-async def test_upload_raw_sessions(main_mcp_client: Client[FastMCPTransport]):
+async def test_list_tools(main_mcp_client: Client[FastMCPTransport]):
+    list_tools = await main_mcp_client.list_tools()
+
+    assert len(list_tools) > 0
+
+
+async def test_upload_raw_sessions(main_mcp_client: Client[FastMCPTransport], get_swim_raw_data):
     """
     测试上传原始数据
     """
-    data = read_swimming_data(file_path=current_dir.parent / "data/personal_swimming_data.xlsx",
-                             sheet_name="history data",
-                             start_date="2026-03-26",
-                             end_date="2026-03-26")
+    data = get_swim_raw_data[0]
     result = await main_mcp_client.call_tool("record_swim_session",{"swim_sessions": data})
 
     assert result.is_error == False
     assert result.structured_content.get("success") == True
 
 
-async def test_elt_service(db_manager):
+async def test_elt_service(db_manager, get_swim_raw_data):
     elt_service = ELTService(db_manager=db_manager,
                             llm_api_key=os.getenv("SWIMMING_LLM_API_KEY"),
                             llm_base_url=os.getenv("SWIMMING_LLM_BASE_URL"),
@@ -132,27 +129,23 @@ async def test_elt_service(db_manager):
                             llm_streaming=bool(os.getenv("SWIMMING_LLM_STREAMING", False)),
                             llm_batch_size=int(os.getenv("SWIMMING_LLM_BATCH_SIZE", 10))
     )
-    result = []
-    for rows in elt_service.load_raw_sessions(start_date="2026-03-26", end_date="2026-03-26", batch_size=0):
-        result += rows
+    processed = 0
+    raw_data, start_date, end_date = get_swim_raw_data
+    for rows in elt_service.load_raw_sessions(start_date=start_date, end_date=end_date, batch_size=0):
+        sessions = elt_service.transform_raw_sessions(rows,["swim_training", "swim_heart_rate_zone"])
+        _r = elt_service.insert_processed_sessions(sessions)
+        processed += _r.processed
 
-    assert len(result) > 0
-
-
-async def test_process_raw_sessions(main_mcp_client: Client[FastMCPTransport]):
-    assert 1==1
-    """
-    result = await main_mcp_client.call_tool("process_pending_sessions", 
-                                             {"start_date": "2026-01-01", "end_date": "2026-01-02"})
-    
-    assert result.data is not None
-    assert result.data.get("success") == True
-    """
+    assert len(raw_data) == processed
 
 
-async def test_get_stroke_performance(main_mcp_client: Client[FastMCPTransport]):
+
+async def test_get_stroke_performance(main_mcp_client: Client[FastMCPTransport], get_swim_raw_data):
+    start_date, end_date = get_swim_raw_data[1:]
     result = await main_mcp_client.call_tool("get_stroke_performance",
-                                             {"stroke": "自由泳", "start_date": "2025-03-26", "end_date": "2025-03-26"},
+                                             {"stroke": "自由泳", 
+                                              "start_date": start_date, 
+                                              "end_date": end_date},
                                              raise_on_error=False)
     assert result.is_error == False
 
@@ -163,13 +156,10 @@ async def test_elt_extract_duration():
     assert parse_duration_to_seconds("01‘45") == 105
 
 
-async def test_get_training_plan_performance(db_session):
-    from swim_mcp.db.fixtures import load_fixture
-    from swim_mcp.db.models.processed_data import DimTrainingPlans
-
-    fixture_name = "dim_training_plans"
-    count = load_fixture(db_session, DimTrainingPlans, fixture_name)
-    service = CoachingService(db_session)
-    response = service.get_training_plan_performance("2026年1月冬季游泳计划（12周/25米池/兼容蝶泳基础）")
+async def test_get_training_plan_performance(main_mcp_client: Client[FastMCPTransport]):
+    result = await main_mcp_client.call_tool("get_training_plan_performance",
+                                             {
+                                                 "training_plan_name": "2026年1月冬季游泳计划（12周/25米池/兼容蝶泳基础）"
+                                            })
     
-    assert response is not None
+    assert result.is_error == False

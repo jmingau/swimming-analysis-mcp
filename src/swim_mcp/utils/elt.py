@@ -150,7 +150,7 @@ class FactSwimTrainingTransformer(Transformer):
                         "stroke_distance": (self._get_value, []),
                         "calories_burned": (self._get_value, []),
                         "water_temperature": (self._get_value, []),
-                        "moving_time_seconds": (self._get_duration, []),
+                        "moving_time_seconds": (self._get_duration, ['duration']),
                         "rest_time_seconds": (self._get_duration, []),
                         "tss_seconds": (self._get_value, []),
                         "epoc": (self._get_value, []),
@@ -183,11 +183,14 @@ class FactSwimTrainingTransformer(Transformer):
         """
         return map_pool_length(row.get(key))
     
-    def _get_duration(self, row: dict, key: str) -> float:
+    def _get_duration(self, row: dict, key: str, backup_key: str = None) -> float:
         """
         获取时长
         """
-        return parse_duration_to_seconds(row.get(key))
+        duration_str = row.get(key)
+        if not duration_str and backup_key:
+            duration_str = row.get(backup_key)
+        return parse_duration_to_seconds(duration_str)
     
     def _get_record_id(self, row: dict, key: str) -> str:
         """

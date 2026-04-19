@@ -11,7 +11,6 @@ from fastmcp.server.lifespan import lifespan
 from fastmcp.server.providers import FileSystemProvider
 from fastmcp.server.auth.providers.jwt import JWTVerifier
 from ..db.engine import get_db_manager, DatabaseManager
-from dotenv import dotenv_values
 from pathlib import Path
 from dataclasses import dataclass
 import os
@@ -63,7 +62,14 @@ async def db_lifespan(server: FastMCP):
     yield AppContext(db=manager, config=config)
 
 
-coaching = FastMCP("swim_coach", 
+name = "swim_coach"
+coaching = FastMCP(name, 
                    lifespan=db_lifespan,
                    auth=auth_verifier,
                    providers=[FileSystemProvider(swim_mcp_dir / "handlers/coaching")])
+
+from starlette.responses import JSONResponse
+
+@coaching.custom_route("/health", methods=["GET"])
+async def health_check(request):
+    return JSONResponse({"status": "healthy", "service": name})

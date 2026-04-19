@@ -148,7 +148,7 @@ def load_all_fixtures(session: Session, clear_existing: bool = False, data_path:
     results = {}
     for fixture_name, model_class in FIXTURES:
         try:
-            count = load_fixture(session, model_class, fixture_name, clear_existing)
+            count = load_fixture(session, model_class, fixture_name, clear_existing, data_path)
             results[fixture_name] = count
         except FileNotFoundError:
             logger.warning(f"Fixture not found: {fixture_name}.csv (skipping)")

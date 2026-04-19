@@ -59,11 +59,12 @@ class PoolPerformance:
     sessions_count: int
     total_distance_meters: int
     total_duration_seconds: float
+    total_moving_duration: float
     avg_pace_seconds: float
     best_pace_seconds: float
     avg_strote_rate: int
-    avg_stroke_distance: int
-    best_stroke_distance: int
+    avg_stroke_distance_cm: int
+    best_stroke_distance_cm: int
     avg_swolf: int
     best_swolf: int
     swolf_trend: str
@@ -78,6 +79,7 @@ class StrokePerformance:
     sessions_count: int
     total_distance_meters: int
     total_duration_seconds: float
+    total_moving_duration: float
     total_calories: int
     avg_calories: int
     avg_heart_rate: int
@@ -96,6 +98,7 @@ class TrainingTypePerformance:
     sessions_count: int
     total_distance_meters: int
     total_duration_seconds: float
+    total_moving_duration: float
     total_calories: int
     stroke_performances: list[StrokePerformance]
 
@@ -120,6 +123,7 @@ class TrainingPlanPerformance:
     sessions_count: int
     total_distance_meters: int
     total_duration_seconds: float
+    total_moving_duration: float
     total_calories: int
     training_type_performances: list[TrainingTypePerformance]
 
@@ -161,6 +165,7 @@ class CoachingService:
             "sessions_count": 0,
             "total_distance_meters": 0,
             "total_duration_seconds": 0,
+            "total_moving_duration": 0,
             "total_calories": 0,
             "avg_calories": 0,
             "avg_heart_rate": 0,
@@ -205,6 +210,7 @@ class CoachingService:
             "sessions_count": len(sessions),
             "total_distance_meters": sum(sessions_df["distance_meters"]),
             "total_duration_seconds": sum(sessions_df["total_duration_seconds"]),
+            "total_moving_duration": sum(sessions_df["moving_time_seconds"]),
             "total_calories": sum(sessions_df["calories_burned"]),
             "avg_calories": round(sessions_df["calories_burned"].mean()),
             "avg_heart_rate": round(sessions_df["avg_heart_rate"].mean()),
@@ -220,11 +226,12 @@ class CoachingService:
                 "sessions_count": len(group),
                 "total_distance_meters": sum(group["distance_meters"]),
                 "total_duration_seconds": sum(group["total_duration_seconds"]),
+                "total_moving_duration": sum(group["moving_time_seconds"]),
                 "avg_pace_seconds": round(group["avg_pace_seconds_per_100m"].mean(),1),
                 "best_pace_seconds": min(group["avg_pace_seconds_per_100m"]),
                 "avg_strote_rate": round(stroke_rate.mean()) if not stroke_rate.empty else 0,
-                "avg_stroke_distance": round(stroke_distance.mean()) if not stroke_distance.empty else 0,
-                "best_stroke_distance": max(group["stroke_distance"]),
+                "avg_stroke_distance_cm": round(stroke_distance.mean()) if not stroke_distance.empty else 0,
+                "best_stroke_distance_cm": max(group["stroke_distance"]),
                 "avg_swolf": round(swolf_raw.mean()) if not swolf_raw.empty else 0,
                 "best_swolf": min(swolf_raw) if not swolf_raw.empty else 0,
                 "swolf_trend": _swolf_trend(swolf_raw.tolist()),
@@ -265,6 +272,7 @@ class CoachingService:
             "sessions_count": 0,
             "total_distance_meters": 0,
             "total_duration_seconds": 0,
+            "total_moving_duration": 0,
             "total_calories": 0,
             "stroke_performances": []
         })
@@ -305,6 +313,7 @@ class CoachingService:
             "sessions_count": len(sessions),
             "total_distance_meters": sum(sessions_df["distance_meters"]),
             "total_duration_seconds": sum(sessions_df["total_duration_seconds"]),
+            "total_moving_duration": sum(sessions_df["moving_time_seconds"]),
             "total_calories": sum(sessions_df["calories_burned"]),
             "stroke_performances": []
         }
@@ -356,6 +365,7 @@ class CoachingService:
             "sessions_count": 0,
             "total_distance_meters": 0,
             "total_duration_seconds": 0.0,
+            "total_moving_duration": 0.0,
             "total_calories": 0,
             "training_type_performances": []
         })
@@ -377,6 +387,7 @@ class CoachingService:
             performance.sessions_count = len(sessions)
             performance.total_distance_meters = sum(sessions_df["distance_meters"])
             performance.total_duration_seconds = sum(sessions_df["total_duration_seconds"])
+            performance.total_moving_duration = sum(sessions_df["moving_time_seconds"])
             performance.total_calories = sum(sessions_df["calories_burned"])
             for type_id, group in sessions_df.groupby("training_type_id"):
                 type_zones = [z for z in dominant_zones if z["training_type_id"] == type_id]
@@ -403,6 +414,7 @@ class CoachingService:
             FactSwimTraining.style_id,
             FactSwimTraining.distance_meters,
             FactSwimTraining.total_duration_seconds,
+            FactSwimTraining.moving_time_seconds,
             FactSwimTraining.avg_pace_seconds_per_100m,
             FactSwimTraining.stroke_count,
             FactSwimTraining.stroke_distance,

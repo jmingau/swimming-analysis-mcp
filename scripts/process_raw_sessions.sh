@@ -24,7 +24,7 @@ echo ""
 
 # 运行数据处理脚本
 VENV_PYTHON="$SCRIPT_DIR/../.venv/bin/python3"
-"$VENV_PYTHON" process_raw_sessions.py 
+"$VENV_PYTHON" process_raw_sessions.py -c
 
 # 记录处理状态
 EXIT_CODE=$?

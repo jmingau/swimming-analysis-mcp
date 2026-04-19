@@ -13,7 +13,6 @@ help:
 	@echo "  make lint        - Lint code"
 	@echo "  make clean       - Clean generated files"
 	@echo "  make init-db     - Initialize database"
-	@echo "  make reset-db    - Reset database (WARNING: deletes all data)"
 
 setup:
 	@echo "Setting up project..."
@@ -29,7 +28,7 @@ setup:
 	@echo "  3. Run 'make init-db' to initialize database"
 
 install:
-	uv pip install -e .
+	uv pip install .
 
 sync:
 	uv pip sync
@@ -38,10 +37,10 @@ dev:
 	uv pip install -e ".[dev]"
 
 postgres:
-	uv pip install -e ".[postgres]"
+	uv pip install ".[postgres]"
 
 mysql:
-	uv pip install -e ".[mysql]"
+	uv pip install ".[mysql]"
 
 test:
 	uv run pytest
@@ -66,13 +65,3 @@ clean:
 
 init-db:
 	uv run python scripts/init_db.py
-
-reset-db:
-	@echo "⚠️  WARNING: This will delete all data!"
-	@read -p "Are you sure? [y/N] " -n 1 -r; \
-	echo; \
-	if [[ $$REPLY =~ ^[Yy]$$ ]]; then \
-		rm -f data/dev.db; \
-		uv run python scripts/init_db.py; \
-		echo "✓ Database reset complete"; \
-	fi

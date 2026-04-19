@@ -39,7 +39,6 @@ from datetime import datetime
 # ---------------------------------------------------------------------------
 # Result
 # ---------------------------------------------------------------------------
-
 @dataclass
 class ETLResult:
     processed: int = 0
@@ -130,7 +129,8 @@ class ELTService:
                 chunk = raw_rows[i:i+chunk_size]
                 insert_stmt = get_upsert_stmt(session, chunk,
                                                RawPersonalSwimmingData, 
-                                               ["record_date"])
+                                               ["record_date"],
+                                               'do_update')
                 cursor_result = session.execute(insert_stmt)
                 result.processed += cursor_result.rowcount
                 if i > 0 and i % (chunk_size * 10) == 0:
@@ -164,9 +164,19 @@ class ELTService:
             for result in session.scalars(stmt).partitions():
                 yield [row.to_dict() for row in result]
 
-    def transform_raw_sessions(self, raw_rows: list[dict]) -> dict[str, list]:
+    def transform_raw_sessions(self, raw_rows: list[dict], choices: list=[]) -> dict[str, list[dict]]:
         """
         Transform raw sessions into the processed_data dimensional model.
+
+        Args:
+            raw_rows: list[dict], Raw sessions
+            choices: enum [swim_training, swim_segment, swim_heart_rate_zone], Which fact models need to be transformed
+        Returns:
+            {
+            "swim_training": list[dict],
+            "swim_segment": list[dict],
+            "swim_heart_rate_zone": list[dict]
+            }        
         """
         result = {"swim_training": [], "swim_segment": [], "swim_heart_rate_zone": []}
         swim_training_map = {
@@ -194,7 +204,7 @@ class ELTService:
             "total_duration": 'duration'
         }
         with self._db_manager.read_session() as session:
-            transformers = {
+            transformers_map = {
                 "swim_training": FactSwimTrainingTransformer(
                     FactSwimTrainingMap(**swim_training_map),
                     session
@@ -211,11 +221,20 @@ class ELTService:
                     FactHeartRateZoneMap(**swim_heart_rate_zone_map)
                 )
             }
+            if choices:
+                transformers = {
+                    table: transformers_map[table] for table in choices if table in transformers_map
+                }
+                if not transformers:
+                    return result
+            else:
+                transformers = transformers_map
             for row in raw_rows:
                 for table, transformer in transformers.items():
                     result[table] += transformer.extract(row)
-
-            result["swim_segment"] += transformers["swim_segment"].flush()
+            
+            if "swim_segment" in transformers:
+                result["swim_segment"] += transformers["swim_segment"].flush()
 
         return result
                    
@@ -270,33 +289,41 @@ class ELTService:
 
         result = ETLResult()
         chunk_size = 1000
+        swim_training_data = processed_rows.get('swim_training')
+        if not swim_training_data:
+            return result
         with self._db_manager.write_session() as session:
-            record_ids = list(map(itemgetter("training_record_id"), processed_rows['swim_training']))
+            record_ids = list(map(itemgetter("training_record_id"), swim_training_data))
             insert_training = get_upsert_stmt(session, 
-                                              processed_rows['swim_training'],
+                                              swim_training_data,
                                               FactSwimTraining, 
                                               ["training_record_id"],
                                               "do_update")
             _res = session.execute(insert_training)
             if _res.rowcount > 0:
                 for table in ["swim_segment", "swim_heart_rate_zone"]:
+                    table_data = processed_rows.get(table)
+                    if not table_data:
+                        continue
+                    expected_count = len(table_data)
                     model = self._fact_tables[table]
                     _del_column = getattr(model, "training_record_id")
                     delete_stmt = delete(model).where(_del_column.in_(record_ids))
                     session.execute(delete_stmt)
-                    expected_count = len(processed_rows[table])
+                    
                     for i in range(0, expected_count, chunk_size):
-                        chunk = processed_rows[table][i:i+chunk_size]
+                        chunk = table_data[i:i+chunk_size]
                         insert_stmt = get_upsert_stmt(session, chunk, model)
                         session.execute(insert_stmt)
                         if i > 0 and i % (chunk_size * 10) == 0:
                             session.flush()
             result.processed += _res.rowcount
-            result.skipped = len(processed_rows['swim_training']) - result.processed                 
+            result.skipped = len(swim_training_data) - result.processed                 
 
         return result
 
-    def process_raw_sessions(self, start_date: str, end_date: str, batch_size=0) -> ETLResult:
+    def process_raw_sessions(self, start_date: str, end_date: str,
+                             batch_size=0, choices: list=[]) -> ETLResult:
         """
         Process raw sessions into the processed_data dimensional model.
         """
@@ -304,7 +331,7 @@ class ELTService:
         # load raw sessions
         for raw_rows in self.load_raw_sessions(start_date, end_date, batch_size):
             # transform raw sessions
-            processed_rows = self.transform_raw_sessions(raw_rows)
+            processed_rows = self.transform_raw_sessions(raw_rows, choices)
             # insert processed sessions
             _r = self.insert_processed_sessions(processed_rows)
             result.processed += _r.processed

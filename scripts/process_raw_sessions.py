@@ -35,8 +35,14 @@ logger = setup_logger(__name__)
     type=click.Choice(Environment, case_sensitive=False),
     help='Which environment for database'
 )
-@click.option("-c", "--cron", is_flag=True, default=True, help="If is cron job")
-def main(start, end, env, cron):
+@click.option("-c", "--cron", is_flag=True, help="If is cron job")
+@click.option(
+    "-t","--tables",
+    type=click.Choice(["swim_training", "swim_segment", "swim_heart_rate_zone"]),
+    help="Which tables to process, default is all tables",
+    multiple=True
+)
+def main(start, end, env, cron, tables):
     cache_path = Path(os.getenv("TEMP_DIR"))
     cache = JsonFileCache(cache_path / "process_raw_sessions.json")
     if start is None and end is None:
@@ -73,7 +79,8 @@ def main(start, end, env, cron):
                             llm_streaming=bool(os.getenv("SWIMMING_LLM_STREAMING", False)),
                             llm_batch_size=int(os.getenv("SWIMMING_LLM_BATCH_SIZE", 10))
     )
-    result = elt_service.process_raw_sessions(start_date, end_date, batch_size=1000)
+    result = elt_service.process_raw_sessions(start_date, end_date, 
+                                              batch_size=1000, choices=tables)
     if cron and result.last_processed_record_date:
         last_record_date = result.last_processed_record_date
         cache.set("last_processed_date", last_record_date)

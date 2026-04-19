@@ -36,12 +36,13 @@ async def get_stroke_performance(
             "sessions_count": 时间内的游泳次数,
             "total_distance_meters": 总游泳的距离（米）,
             "total_duration_seconds": 总游泳的时长（秒）,
+            "total_moving_duration": 总移动时长（秒）,
             "total_calories": 总消耗的卡路里,
             "avg_calories": 平均消耗的卡路里,
             "avg_heart_rate": 平均心率,
             "max_heart_rate": 最大心率,
             "heart_rate_zone": 心率区间分布情况,
-            "pool_performance": 在长短泳池长度下的表现（次数，距离，时长，配速，划频，划距和SWOLF）
+            "pool_performance": 在长短泳池长度下的表现（次数，距离，时长，配速，划频，划距(cm)和SWOLF）
         }
     """
     response = CoachingResponse(success=True, data=None, message="查询成功")
@@ -90,6 +91,7 @@ async def get_training_type_performance(
             sessions_count: 记录的游泳次数,
             total_distance_meters: 总游泳的距离（米）,
             total_duration_seconds: 总游泳的时长（秒）,
+            total_moving_duration: 总移动时长（秒）,
             total_calories: 总消耗的卡路里,
             stroke_performances: 涉及泳姿的表现
         }
@@ -144,6 +146,7 @@ async def get_training_plan_performance(
             sessions_count: 训练计划内记录的游泳次数,
             total_distance_meters: 总游泳的距离（米）,
             total_duration_seconds: 总游泳的时长（秒）,
+            total_moving_duration: 总移动时长（秒）,
             total_calories: 总消耗的卡路里,
             training_type_performances: 涉及训练类型的表现
         }

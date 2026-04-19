@@ -20,12 +20,12 @@ YEAR_WEEK = YearWeekParamType()
 
 @click.command()
 @click.option(
-    "--start-week",
+    "--start", "start_week",
     type=YEAR_WEEK,
     help="输入开始的年份和周数，格式: YYYY-W (如: 2023-52)",
 )
 @click.option(
-    "--end-week",
+    "--end", "end_week",
     type=YEAR_WEEK,
     help="输入结束的年份和周数，格式: YYYY-W (如: 2023-52)",
 )
