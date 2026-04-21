@@ -36,11 +36,23 @@ async def add_swim_medley_style(
     ]
     try:
         dim_service = get_dim_service(db_manager, dimension_table)
+        exist = dim_service.read([("combination_name", "=", name)])
+        if exist:
+            response.success = False
+            response.data = f"该组合 '{name}' 已存在"
+            response.message = "操作失败！"
+            return response
         dim_service.create(data)
         response.data = f"成功添加混合泳组合 '{name}'"
+    except ValueError as e:
+        response.success = False
+        response.message = "操作失败！" + str(e)
+    except TypeError as e:
+        response.success = False
+        response.message = "失败！" + str(e)
     except Exception as e:
         response.success = False
-        response.message = "操作失败！" 
+        response.message = "操作失败！系统错误" 
     
     return response
 
@@ -67,12 +79,12 @@ async def update_swim_medley_style(
         result = dim_service.update({"description": description}, filters)
         if result == 0:
             response.success = False
-            response.data = "没有匹配的记录"
+            response.message = "没有匹配的记录"
             return response
-        response.data = f"成功更新 '{name}' 的内容"
+        response.message = f"成功更新 '{name}' 的内容"
     except Exception as e:
         response.success = False
-        response.message = "操作失败！" + str(e)
+        response.message = "操作失败！系统错误"
 
     return response
 
@@ -141,8 +153,19 @@ async def add_training_type(
     }]
     try:
         dim_service = get_dim_service(db_manager, dimension_table)
+        exist = dim_service.read([("training_type_name", "=", name)])
+        if exist:
+            response.success = False
+            response.message = f"该训练类型 '{name}' 已存在" 
+            return response
         dim_service.create(data)
         response.data = f"成功添加训练类型 '{name}'"
+    except ValueError as e:
+        response.success = False
+        response.message = "操作失败！" + str(e)
+    except TypeError as e:
+        response.success = False
+        response.message = "失败！" + str(e)
     except Exception:
         response.success = False
         response.message = "操作失败！" 
@@ -193,15 +216,15 @@ async def update_training_type(
         data = {k: v for k, v in field_map.items() if v}
         if not data:
             response.success = False
-            response.data = "没有提供任何更新字段"
+            response.message = "操作失败！没有提供任何更新字段"
             return response
         dim_service = get_dim_service(db_manager, dimension_table)
         result = dim_service.update(data, filters)
         if result == 0:
             response.success = False
-            response.data = "没有匹配的记录"
+            response.message = "操作失败！没有匹配的记录"
             return response
-        response.data = f"成功更新 '{name}' 的内容"
+        response.message = f"成功更新 '{name}' 的内容"
     except Exception:
         response.success = False
         response.message = "操作失败！"
@@ -270,14 +293,22 @@ async def add_training_plan(
     }]
     try:
         dim_service = get_dim_service(db_manager, dimension_table)
+        exist = dim_service.read([("training_plan_name", "=", name)])
+        if exist:
+            response.success = False
+            response.message = f"该训练计划 '{name}' 已存在" 
+            return response
         dim_service.create(data)
-        response.data = f"成功添加训练计划 '{name}'"
+        response.message = f"成功添加训练计划 '{name}'"
     except ValueError as e:
         response.success = False
-        response.message = "操作失败！" + str(e)
-    except Exception:
+        response.message = "失败！" + str(e)
+    except TypeError as e:
         response.success = False
-        response.message = "操作失败！" 
+        response.message = "失败！" + str(e)
+    except Exception as e:
+        response.success = False
+        response.message = "系统错误！"
     
     return response
 
@@ -317,21 +348,21 @@ async def update_training_plan(
         data = {k: v for k, v in field_map.items() if v}
         if not data:
             response.success = False
-            response.data = "没有提供任何更新字段"
+            response.message = "没有提供任何更新字段"
             return response
         dim_service = get_dim_service(db_manager, dimension_table)
         result = dim_service.update(data, filters)
         if result == 0:
             response.success = False
-            response.data = "没有匹配的记录"
+            response.message = "没有匹配的记录"
             return response
-        response.data = f"成功更新 '{name}' 的内容"
+        response.message = f"成功更新 '{name}' 的内容"
     except ValueError as e:
         response.success = False
-        response.message = "操作失败！" + str(e)
+        response.message = "失败！" + str(e)
     except Exception as e:
         response.success = False
-        response.message = "操作失败！"
+        response.message = "系统错误！"
 
     return response
 
@@ -339,7 +370,10 @@ async def update_training_plan(
 @tool(tags={"admin", "read"})
 async def get_training_plans(
     ctx: Context,
-    names: list[str] = None
+    names: list[str] = None,
+    status: str = None,
+    start_at: str = None,
+    end_at: str = None
 ) -> CoachingResponse:
     """
     读取训练计划数据
@@ -350,10 +384,29 @@ async def get_training_plans(
     response = CoachingResponse(success=True, data=None, message="操作成功")
     db_manager = ctx.lifespan_context.db
     dimension_table = "swim_train_plan"
+    start_date = to_datetime(start_at).date() if start_at else None
+    end_date = to_datetime(end_at).date() if end_at else None
+    if start_date and end_date and start_date > end_date:
+            response.success = False
+            response.message = "开始日期不能大于结束日期!"
+            return response
+    filters = []
+    field_map = {
+        "training_plan_name": ('in', names),
+        "plan_status": ('=', status),
+        "start_date": ('>=', start_date),
+        "end_date": ('<=', end_date)
+    }
+    filters = [
+        (k, v[0], v[1]) for k, v in field_map.items() if v[1]
+    ]
     try:
         dim_service = get_dim_service(db_manager, dimension_table)
-        response.data = dim_service.read_by_names(names)
+        response.data = dim_service.read(filters)
     except ValueError as e:
+        response.success = False
+        response.message = "失败！" + str(e)
+    except TypeError as e:
         response.success = False
         response.message = "操作失败！" + str(e)
     except Exception as e:

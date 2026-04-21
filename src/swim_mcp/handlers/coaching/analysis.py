@@ -8,53 +8,68 @@ from fastmcp.tools import tool
 from swim_mcp.services.coaching_service import CoachingService
 from swim_mcp.utils.elt import to_datetime
 from datetime import timedelta
-from typing import List, Tuple, Optional, Any
+from typing import List, Tuple, Optional, Any, Literal
 from . import CoachingResponse
 
+PerformanceType = Literal["stroke", "training_type", "training_plan"]
+
 
 @tool
-async def get_stroke_performance(
+async def query_performance(
     ctx: Context,
-    stroke: str,
-    start_date: str,
-    end_date: str,
+    performance_type: PerformanceType,
+    name: str,
+    start_date: str = None,
+    end_date: str = None,
 ) -> CoachingResponse:
     """
-    获取某泳姿在某时间范围内的表现
+    查询游泳训练表现数据的统一入口。
+
+    支持三种类型的性能查询：
+    - stroke（泳姿）：查询某泳姿在时间范围内的表现
+    - training_type（训练类型）：查询某训练类型在时间范围内的表现
+    - training_plan（训练计划）：查询某训练计划在时间范围内的表现
 
     Args:
-        stroke: 泳姿名称(如：'自由泳')
-        start_date: 查询开始时间(YYYY-MM-DD)
-        end_date: 查询开始时间(YYYY-MM-DD)
+        performance_type: 查询类型 ("stroke" | "training_type" | "training_plan")
+        name: 对应类型的名称
+            - stroke: 泳姿名称（如：'自由泳'）
+            - training_type: 训练类型名称（如：'自由泳技术'）
+            - training_plan: 训练计划名称（如：'训练计划1'）
+        start_date: 查询开始时间(YYYY-MM-DD)，可选
+            - stroke/training_type: 必填
+            - training_plan: 可选，不填则默认为计划开始时间
+        end_date: 查询结束时间(YYYY-MM-DD)，可选
+            - stroke/training_type: 必填
+            - training_plan: 可选，不填则默认为计划结束时间或当前日期
 
-    return:
-        泳姿表现，包括如下数据
-        {
-            "stroke": 查询的泳姿名称,
-            "period_start": 查询的开始时间,
-            "period_end": 查询的结束时间,
-            "sessions_count": 时间内的游泳次数,
-            "total_distance_meters": 总游泳的距离（米）,
-            "total_duration_seconds": 总游泳的时长（秒）,
-            "total_moving_duration": 总移动时长（秒）,
-            "total_calories": 总消耗的卡路里,
-            "avg_calories": 平均消耗的卡路里,
-            "avg_heart_rate": 平均心率,
-            "max_heart_rate": 最大心率,
-            "heart_rate_zone": 心率区间分布情况,
-            "pool_performance": 在长短泳池长度下的表现（次数，距离，时长，配速，划频，划距(cm)和SWOLF）
-        }
+    Returns:
+        根据类型返回不同的表现数据：
+        - stroke: 泳姿表现（距离、时长、心率、划频、划距、SWOLF等）
+        - training_type: 训练类型表现（含各泳姿细分数据）
+        - training_plan: 训练计划表现（含各训练类型细分数据）
     """
     response = CoachingResponse(success=True, data=None, message="查询成功")
+
+    if performance_type in ("stroke", "training_type"):
+        if not start_date or not end_date:
+            response.success = False
+            response.message = "查询失败！stroke 和 training_type 类型必须指定 start_date 和 end_date"
+            return response
+
     db_manager = ctx.lifespan_context.db
     with db_manager.read_session() as session:
         service = CoachingService(session)
         try:
-            response.data = service.get_stroke_performance(
-                stroke,
-                start_date,
-                end_date,
-            )
+            if performance_type == "stroke":
+                response.data = service.get_stroke_performance(name, start_date, end_date)
+            elif performance_type == "training_type":
+                response.data = service.get_training_type_performance(name, start_date, end_date)
+            elif performance_type == "training_plan":
+                response.data = service.get_training_plan_performance(name, start_date, end_date)
+            else:
+                response.success = False
+                response.message = f"查询失败！不支持的类型：{performance_type}"
         except ValueError as e:
             response.success = False
             response.message = "查询失败！" + str(e)
@@ -65,116 +80,12 @@ async def get_stroke_performance(
     return response
 
 
-@tool
-async def get_training_type_performance(
-    ctx: Context,
-    training_type_name: str,
-    start_date: str,
-    end_date: str,
-) -> CoachingResponse:
-    """
-    获取某训练类型在某时间范围内的表现
-
-    Args:
-        training_type_name: 训练类型名称(如：'训练计划')
-        start_date: 查询开始时间(YYYY-MM-DD)
-        end_date: 查询开始时间(YYYY-MM-DD)
-
-    Return:
-        训练类型表现，包括如下数据
-        {
-            training_type: 训练类型名称,
-            training_purpose: 训练目的,
-            training_category: 训练类别,
-            period_start: 查询的开始时间,
-            period_end: 查询的结束时间,
-            sessions_count: 记录的游泳次数,
-            total_distance_meters: 总游泳的距离（米）,
-            total_duration_seconds: 总游泳的时长（秒）,
-            total_moving_duration: 总移动时长（秒）,
-            total_calories: 总消耗的卡路里,
-            stroke_performances: 涉及泳姿的表现
-        }
-    """
-    response = CoachingResponse(success=True, data=None, message="查询成功")
-    db_manager = ctx.lifespan_context.db
-    with db_manager.read_session() as session:
-        service = CoachingService(session)
-        try:
-            response.data = service.get_training_type_performance(
-                training_type_name,
-                start_date,
-                end_date,
-            )
-        except ValueError as e:
-            response.success = False
-            response.message = "查询失败！" + str(e)
-        except Exception:
-            response.success = False
-            response.message = "查询失败！系统错误"
-
-    return response
-
-
-@tool
-async def get_training_plan_performance(
-    ctx: Context,
-    training_plan_name: str,
-    start_date: str | None = None,
-    end_date: str | None = None,
-) -> CoachingResponse:
-    """
-    获取某训练计划在某时间范围内的表现
-
-    Args:
-        training_plan_name: 训练计划名称(如：'训练计划1')
-        start_date: 查询的开始时间(YYYY-MM-DD)，可选，不填则默认为计划开始时间
-        end_date: 查询的结束时间(YYYY-MM-DD)，可选，不填则默认为计划结束时间或者当前日期
-
-    Return:
-        训练计划表现，包括如下数据
-        {
-            training_plan: 训练计划名称,
-            plan_start_at: 计划开始时间,
-            plan_end_at: 计划结束时间,
-            plan_status: 查询当时训练计划状态,
-            plan_weeks: 计划周数,
-            period_start: 查询开始日期,
-            period_end: 查询结束日期,
-            period_weeks: 查询范围完成周数,
-            period_days: 查询范围完成天数,
-            sessions_count: 训练计划内记录的游泳次数,
-            total_distance_meters: 总游泳的距离（米）,
-            total_duration_seconds: 总游泳的时长（秒）,
-            total_moving_duration: 总移动时长（秒）,
-            total_calories: 总消耗的卡路里,
-            training_type_performances: 涉及训练类型的表现
-        }
-    """
-    response = CoachingResponse(success=True, data=None, message="查询成功")
-    db_manager = ctx.lifespan_context.db
-    with db_manager.read_session() as session:
-        service = CoachingService(session)
-        try:
-            response.data = service.get_training_plan_performance(
-                training_plan_name,
-                start_date,
-                end_date
-            )
-        except ValueError as e:
-            response.success = False
-            response.message = "查询失败！" + str(e)
-        except Exception:
-            response.success = False
-            response.message = "查询失败！"
-
-    return response
-
+# ============ 其他工具 ============
 
 @tool
 async def query_swimming_summary(
     ctx: Context,
-    summary_type: str, 
+    summary_type: str,
     start_date: str,
     end_date: str = None
 ) -> CoachingResponse:
@@ -265,9 +176,9 @@ async def get_swim_records(
         支持的字段名：distance, training_type, training_plan, pool_length
         支持的运算符：=, <, <=, >, >=
         示例：[("distance", ">=", 1500), ("training_type", "=", "自由泳技术")]
-    - limit: 最大返回记录数，默认20，最大50
+    - limit: 最大返回记录数，默认30，最大50
     
-    注意：如需泳姿或训练计划的整体汇总表现（总距离、平均心率等），请使用 get_stroke_performance 等汇总工具。
+    注意：如需泳姿或训练计划的整体汇总表现（总距离、平均心率等），请使用 query_performance。
     """
     response = CoachingResponse(success=True, data=None, message="查询成功")
     if limit > 50:

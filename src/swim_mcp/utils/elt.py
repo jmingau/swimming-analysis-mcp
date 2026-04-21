@@ -400,9 +400,10 @@ def parse_duration_to_seconds(duration_str: str) -> float:
     returns:
         total seconds
     """
-    if not duration_str:
+    str = duration_str.strip() if duration_str else ""
+    if not str:
         return 0
-    str = duration_str.strip()
+    
     re_exps = [
         (r"(\d+)[:'‘’](\d{2,}(?:\.\d+)?)", 2),  # mm'ss.s  or  m'ss
         (r"(\d+(?:\.\d+)?)", 1),  # ss.s or ss
@@ -417,26 +418,33 @@ def parse_duration_to_seconds(duration_str: str) -> float:
     raise ValueError(f"Invalid duration string: {duration_str}")
 
 
-def generate_training_record_id(record_date: str) -> str:
+def to_datetime(datetime_str: str) -> datetime:
     """
-    Generate a stable 14-char training_record_id from the session datetime.
-    Format: YYYYMMDDHHmmss  (fits CHAR(14))
-    Falls back to hash suffix if collision handling needed externally.
+    Convert datetime string to datetime.
+    
+    Raises:
+        ValueError: If the string cannot be parsed
     """
-    record_date = to_datetime(record_date)
+    import pandas as pd
 
-    return record_date.strftime("%Y%m%d%H%M%S")
+    try:
+        return pd.to_datetime(datetime_str)
+    except Exception as e:
+        raise ValueError(f"Cannot parse datetime: {datetime_str}") from e
+
 
 
 def map_pool_length(pool_length_str: str) -> str:
     """Normalize pool length to enum value: '25m' or '50m'"""
     s = pool_length_str.strip().lower()
-    if "25" in s:
+    
+    # 精确匹配 25m 或 50m
+    if re.fullmatch(r"25m?|25米", s):
         return PoolLengthEnum.POOL_25M.value
-    if "50" in s:
+    if re.fullmatch(r"50m?|50米", s):
         return PoolLengthEnum.POOL_50M.value
     
-    raise ValueError(f"Invalid pool length string: {pool_length_str}")
+    raise ValueError(f"Invalid pool length: '{pool_length_str}'. Expected '25m' or '50m'")
 
 
 def normalize_swolf(convert_rate: float, swolf_raw: int, pool_length: str) -> int:
@@ -453,3 +461,13 @@ def normalize_swolf(convert_rate: float, swolf_raw: int, pool_length: str) -> in
     if pool_length == PoolLengthEnum.POOL_50M.value:
         return round(swolf_raw * convert_rate)
     return swolf_raw
+
+
+def generate_training_record_id(record_date: str) -> str:
+    """Generate a stable 14-char training_record_id..."""
+    try:
+        dt = to_datetime(record_date)
+    except ValueError as e:
+        raise ValueError(f"Invalid date for record_id: {record_date}") from e
+    return dt.strftime("%Y%m%d%H%M%S")
+

@@ -1,7 +1,12 @@
+"""
+src/swim_mcp/db/utils.py
+
+数据库工具
+"""
 from datetime import date, timedelta
 from typing import List, Dict, Any, Generator, Literal, Optional
 from sqlalchemy.orm import Session
-from .models.base import SchemaBaseMixin
+from .models.base import Base
 from .models.processed_data import DimDate
 
 
@@ -31,7 +36,7 @@ def get_date_dimension_chunks(start_date: date, end_date: date,
 def get_upsert_stmt(
     session: Session,
     chunk: list[dict[str, Any]],
-    model: SchemaBaseMixin,
+    model: Base,
     conflict_columns: list[str] = [],
     on_conflict: Literal["do_nothing", "do_update"] = "do_nothing",
     update_columns: Optional[list[str]] = None
@@ -133,3 +138,62 @@ def populate_date_dimension(
         total_rows += result.rowcount if result.rowcount >= 0 else len(chunk)
     
     return total_rows
+
+
+def get_extra_filters(filter_expr: list[tuple[str, str, Any]],
+                      column_or_model: dict[str, Any] | Base) -> list:
+    """
+    获取额外过滤条件
+    参数说明：
+    - filter_expr: 额外过滤条件，格式为 [("字段名", "运算符", 值), ...]
+        字段名：数据库字段名，通过它在模型列表映射字典中查找对应的模型列对象
+        支持的运算符：=, <, <=, >, >=, in
+        示例：[("distance", ">=", 1500), ("training_type", "=", "自由泳技术")]
+    - column_or_model: 模型对象或者模型列表映射字典
+        模型列表映射字典的格式为 {"字段名": 模型的列对象}
+        如指定模型对象，则使用模型对象中的列进行过滤
+    """
+    from sqlalchemy.sql.operators import in_op, eq, gt, lt, ge, le
+
+    conditions = []
+    op_map = {
+            "in": in_op,
+            "=": eq,
+            "<": lt,
+            ">": gt,
+            "<=": le,
+            ">=": ge
+        }
+    from sqlalchemy.sql.elements import ColumnElement
+    from sqlalchemy.orm.attributes import InstrumentedAttribute
+    
+    if isinstance(column_or_model, dict):
+        def col_func(field):
+            col = column_or_model.get(field)
+            if col is None:
+                raise ValueError(f"Unknown field: {field}")
+            # 字典情况需要检查列类型
+            if not isinstance(col, (ColumnElement, InstrumentedAttribute)):
+                raise TypeError(f"Field '{field}' must be a valid SQLAlchemy column")
+            return col
+    # 动态检测 SQLAlchemy 模型
+    elif hasattr(column_or_model, '__table__') and hasattr(column_or_model, '__mapper__'):
+        # ORM 模型实例，getattr 返回的已是 InstrumentedAttribute，不需要检查类型
+        def col_func(field):
+            col = getattr(column_or_model, field, None)
+            if col is None:
+                raise ValueError(f"Unknown field: {field}")
+            return col
+    else:
+        raise TypeError(f"column_or_model must be a dict or a model object!")
+    
+    for field, op, value in filter_expr:
+        col = col_func(field)
+        
+        compare_func = op_map.get(op)
+        if compare_func is None:
+            raise ValueError(f"Unknown operator: {op}")
+        # 构建比较表达式，例如 col >= value
+        conditions.append(compare_func(col, value))
+
+    return conditions

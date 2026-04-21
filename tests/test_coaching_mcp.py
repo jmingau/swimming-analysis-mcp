@@ -1,7 +1,7 @@
 """
 tests/test_coaching_mcp.py
 
-测试MCP服务“coaching”的接口
+测试MCP服务"coaching"的接口
 """
 
 from fastmcp.client import Client
@@ -140,11 +140,12 @@ async def test_elt_service(db_manager, get_swim_raw_data):
 
 
 
-async def test_get_stroke_performance(main_mcp_client: Client[FastMCPTransport], get_swim_raw_data):
+async def test_query_performance_stroke(main_mcp_client: Client[FastMCPTransport], get_swim_raw_data):
     start_date, end_date = get_swim_raw_data[1:]
-    result = await main_mcp_client.call_tool("get_stroke_performance",
-                                             {"stroke": "自由泳", 
-                                              "start_date": start_date, 
+    result = await main_mcp_client.call_tool("query_performance",
+                                             {"performance_type": "stroke",
+                                              "name": "自由泳",
+                                              "start_date": start_date,
                                               "end_date": end_date},
                                              raise_on_error=False)
     assert result.is_error == False
@@ -153,13 +154,260 @@ async def test_get_stroke_performance(main_mcp_client: Client[FastMCPTransport],
 async def test_elt_extract_duration():
     from swim_mcp.utils.elt import parse_duration_to_seconds
 
-    assert parse_duration_to_seconds("01‘45") == 105
+    assert parse_duration_to_seconds("01'45") == 105
 
 
-async def test_get_training_plan_performance(main_mcp_client: Client[FastMCPTransport]):
-    result = await main_mcp_client.call_tool("get_training_plan_performance",
+async def test_query_performance_training_plan(main_mcp_client: Client[FastMCPTransport]):
+    result = await main_mcp_client.call_tool("query_performance",
                                              {
-                                                 "training_plan_name": "2026年1月冬季游泳计划（12周/25米池/兼容蝶泳基础）"
+                                                 "performance_type": "training_plan",
+                                                 "name": "2026年1月冬季游泳计划（12周/25米池/兼容蝶泳基础）"
+                                            })
+
+    assert result.is_error == False
+
+
+async def test_add_training_plan(main_mcp_client: Client[FastMCPTransport]):
+    result = await main_mcp_client.call_tool("add_training_plan",
+                                             {
+                                                 "name": "测试训练计划",
+                                                 "status": "进行中",
+                                                 "start_at": "2026-01-01",
+                                                 "description": "测试内容"
                                             })
     
     assert result.is_error == False
+    assert result.structured_content.get("success") == True
+
+
+async def test_update_training_plan(main_mcp_client: Client[FastMCPTransport]):
+    result = await main_mcp_client.call_tool("update_training_plan",
+                                             {
+                                                 "name": "测试训练计划",
+                                                 "status": "结束",
+                                                 "end_at": "2026-01-02",
+                                                 "description": "测试结束"
+                                            })
+    
+    assert result.is_error == False
+    assert result.structured_content.get("success") == True
+
+
+async def test_get_training_plan(main_mcp_client: Client[FastMCPTransport]):
+    result = await main_mcp_client.call_tool("get_training_plans",
+                                             {
+                                                 "names": ["测试训练计划",
+                                                           "2026年1月冬季游泳计划（12周/25米池/兼容蝶泳基础）"],
+                                                 "status": "进行中"   
+                                            })
+    
+    assert result.is_error == False
+    assert result.structured_content.get("success") == True
+
+
+# ========== Tests for add_swim_medley_style ==========
+
+from unittest.mock import MagicMock, AsyncMock, patch
+from swim_mcp.handlers.coaching.admin import add_swim_medley_style
+
+
+class MockLifespanContext:
+    """Mock lifespan context with db manager"""
+    def __init__(self, db):
+        self.db = db
+
+
+class MockContext:
+    """Mock FastMCP Context"""
+    def __init__(self, db_manager):
+        self.lifespan_context = MockLifespanContext(db_manager)
+
+
+class TestAddSwimMedleyStyle:
+    """Unit tests for add_swim_medley_style function"""
+
+    @pytest.mark.asyncio
+    async def test_add_medley_style_success(self):
+        """
+        Test successful addition of a new medley style
+        """
+        mock_db_manager = MagicMock()
+        mock_dim_service = MagicMock()
+        mock_dim_service.read.return_value = []  # No existing record
+        mock_dim_service.create.return_value = 1  # Success
+
+        with patch('swim_mcp.handlers.coaching.admin.get_dim_service', 
+                   return_value=mock_dim_service) as mock_get_service:
+            ctx = MockContext(mock_db_manager)
+            response = await add_swim_medley_style(
+                ctx=ctx,
+                name="自蛙(100+50)",
+                description="自游泳100米+蛙泳50米组合"
+            )
+
+            assert response.success is True
+            assert response.data == "成功添加混合泳组合 '自蛙(100+50)'"
+            assert response.message == "操作成功"
+            mock_get_service.assert_called_once_with(mock_db_manager, "swim_combinations")
+            mock_dim_service.read.assert_called_once_with([("combination_name", "=", "自蛙(100+50)")])
+            mock_dim_service.create.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_add_medley_style_duplicate(self):
+        """
+        Test adding a medley style that already exists
+        """
+        mock_db_manager = MagicMock()
+        mock_dim_service = MagicMock()
+        mock_dim_service.read.return_value = [{"combination_name": "自蛙(100+50)"}]  # Existing record
+
+        with patch('swim_mcp.handlers.coaching.admin.get_dim_service',
+                   return_value=mock_dim_service) as mock_get_service:
+            ctx = MockContext(mock_db_manager)
+            response = await add_swim_medley_style(
+                ctx=ctx,
+                name="自蛙(100+50)",
+                description="自游泳100米+蛙泳50米组合"
+            )
+
+            assert response.success is False
+            assert response.data == "该组合 '自蛙(100+50)' 已存在"
+            assert response.message == "操作失败！"
+            mock_get_service.assert_called_once_with(mock_db_manager, "swim_combinations")
+            mock_dim_service.read.assert_called_once()
+            mock_dim_service.create.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_add_medley_style_value_error(self):
+        """
+        Test handling of ValueError during read operation
+        """
+        mock_db_manager = MagicMock()
+        mock_dim_service = MagicMock()
+        mock_dim_service.read.side_effect = ValueError("Invalid filter expression")
+
+        with patch('swim_mcp.handlers.coaching.admin.get_dim_service',
+                   return_value=mock_dim_service):
+            ctx = MockContext(mock_db_manager)
+            response = await add_swim_medley_style(
+                ctx=ctx,
+                name="蝶仰(50+50)",
+                description="蝶泳50米+仰泳50米"
+            )
+
+            assert response.success is False
+            assert "操作失败！" in response.message
+            assert "Invalid filter expression" in response.message
+
+    @pytest.mark.asyncio
+    async def test_add_medley_style_type_error(self):
+        """
+        Test handling of TypeError during read operation
+        """
+        mock_db_manager = MagicMock()
+        mock_dim_service = MagicMock()
+        mock_dim_service.read.side_effect = TypeError("Unsupported operand type")
+
+        with patch('swim_mcp.handlers.coaching.admin.get_dim_service',
+                   return_value=mock_dim_service):
+            ctx = MockContext(mock_db_manager)
+            response = await add_swim_medley_style(
+                ctx=ctx,
+                name="蛙自(100+100)",
+                description="蛙泳100米+自由泳100米"
+            )
+
+            assert response.success is False
+            assert "失败！" in response.message
+            assert "Unsupported operand type" in response.message
+
+    @pytest.mark.asyncio
+    async def test_add_medley_style_general_exception(self):
+        """
+        Test handling of unexpected exception during create operation
+        """
+        mock_db_manager = MagicMock()
+        mock_dim_service = MagicMock()
+        mock_dim_service.read.return_value = []  # No existing record
+        mock_dim_service.create.side_effect = Exception("Database connection lost")
+
+        with patch('swim_mcp.handlers.coaching.admin.get_dim_service',
+                   return_value=mock_dim_service):
+            ctx = MockContext(mock_db_manager)
+            response = await add_swim_medley_style(
+                ctx=ctx,
+                name="混合泳(200)",
+                description="200米混合泳"
+            )
+
+            assert response.success is False
+            assert response.message == "操作失败！系统错误"
+
+    @pytest.mark.asyncio
+    async def test_add_medley_style_empty_description(self):
+        """
+        Test adding medley style with empty description (default parameter)
+        """
+        mock_db_manager = MagicMock()
+        mock_dim_service = MagicMock()
+        mock_dim_service.read.return_value = []
+        mock_dim_service.create.return_value = 1
+
+        with patch('swim_mcp.handlers.coaching.admin.get_dim_service',
+                   return_value=mock_dim_service) as mock_get_service:
+            ctx = MockContext(mock_db_manager)
+            response = await add_swim_medley_style(
+                ctx=ctx,
+                name="仰泳(100)"
+            )
+
+            assert response.success is True
+            assert response.data == "成功添加混合泳组合 '仰泳(100)'"
+            # Verify create was called with empty description
+            call_args = mock_dim_service.create.call_args[0][0]
+            assert call_args[0]["combination_name"] == "仰泳(100)"
+            assert call_args[0]["description"] == ""
+
+    @pytest.mark.asyncio
+    async def test_add_medley_style_special_characters_in_name(self):
+        """
+        Test adding medley style with special characters in name
+        """
+        mock_db_manager = MagicMock()
+        mock_dim_service = MagicMock()
+        mock_dim_service.read.return_value = []
+        mock_dim_service.create.return_value = 1
+
+        with patch('swim_mcp.handlers.coaching.admin.get_dim_service',
+                   return_value=mock_dim_service):
+            ctx = MockContext(mock_db_manager)
+            response = await add_swim_medley_style(
+                ctx=ctx,
+                name="自-蛙(100+50m)",
+                description="测试特殊字符"
+            )
+
+            assert response.success is True
+            assert response.data == "成功添加混合泳组合 '自-蛙(100+50m)'"
+
+    @pytest.mark.asyncio
+    async def test_add_medley_style_chinese_name(self):
+        """
+        Test adding medley style with Chinese name
+        """
+        mock_db_manager = MagicMock()
+        mock_dim_service = MagicMock()
+        mock_dim_service.read.return_value = []
+        mock_dim_service.create.return_value = 1
+
+        with patch('swim_mcp.handlers.coaching.admin.get_dim_service',
+                   return_value=mock_dim_service):
+            ctx = MockContext(mock_db_manager)
+            response = await add_swim_medley_style(
+                ctx=ctx,
+                name="蝶泳+仰泳+背泳+自由泳",
+                description="完整混合泳组合"
+            )
+
+            assert response.success is True
+            assert response.message == "操作成功"

@@ -12,6 +12,7 @@ from ..db.models.processed_data import (
     DimTrainingPlans
 )
 from ..db.models import ProcessedData
+from ..db.utils import get_extra_filters
 from typing import Any
 from enum import Enum
 
@@ -74,28 +75,10 @@ class AdminService:
         获取过滤条件
         参数说明：
         - filter_expr: 额外过滤条件，格式为 [("字段名", "运算符", 值), ...]
-        支持的运算符：=, in
+        支持的运算符：=, in, <, <=, >=, >
         示例：[("training_type_name", "=", "自由泳技术")]
         """
-        from sqlalchemy.sql.operators import in_op, eq
-
-        conditions = []
-        op_map = {
-            "in": in_op,
-            "=": eq
-        }
-        model = self._db_model
-        for field, op, value in filter_expr:
-            col = getattr(model, field) if hasattr(model, field) else None
-            if col is None:
-                raise ValueError(f"Invalid field name: {field}")
-            compare_func = op_map.get(op)
-            if compare_func is None:
-                raise ValueError(f"Invalid operator: {op}")
-            # 构建比较表达式，例如 col = value
-            conditions.append(compare_func(col, value))
-
-        return conditions
+        return get_extra_filters(filter_expr, self._db_model)
         
     def _excluded_return_columns(self) -> list[str]:
         """
