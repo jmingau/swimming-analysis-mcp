@@ -9,13 +9,14 @@ from swim_mcp.services.coaching_service import CoachingService
 from swim_mcp.utils.elt import to_datetime
 from datetime import timedelta
 from typing import List, Tuple, Optional, Any, Literal
+from swim_mcp.utils.pagination import create_page_token, validate_and_extract_page_token
 from . import CoachingResponse
 
 PerformanceType = Literal["stroke", "training_type", "training_plan"]
 
 
 @tool
-async def query_performance(
+async def query_swimming_performance(
     ctx: Context,
     performance_type: PerformanceType,
     name: str,
@@ -23,9 +24,9 @@ async def query_performance(
     end_date: str = None,
 ) -> CoachingResponse:
     """
-    查询游泳训练表现数据的统一入口。
+    查询游泳练习表现数据的统一入口。
 
-    支持三种类型的性能查询：
+    支持三种类型的表现查询：
     - stroke（泳姿）：查询某泳姿在时间范围内的表现
     - training_type（训练类型）：查询某训练类型在时间范围内的表现
     - training_plan（训练计划）：查询某训练计划在时间范围内的表现
@@ -79,8 +80,6 @@ async def query_performance(
 
     return response
 
-
-# ============ 其他工具 ============
 
 @tool
 async def query_swimming_summary(
@@ -158,7 +157,8 @@ async def get_swim_records(
     end_date: str,
     stroke: str = None,
     filter_expr: Optional[List[Tuple[str, str, Any]]] = None,
-    limit: int = 30
+    page_size: int = 20,
+    page_token: str = None
 ) -> CoachingResponse:
     """
     获取游泳原始记录明细（每条训练的具体数据）
@@ -166,7 +166,7 @@ async def get_swim_records(
     适用场景：
     - 查看某段时间内的具体训练记录
     - 按距离、训练类型、训练计划、泳池长度等条件筛选
-    - 获取最近N次训练用于详细分析
+    - 分页获取大量训练记录
     
     参数说明：
     - start_date: 开始日期 YYYY-MM-DD
@@ -176,30 +176,160 @@ async def get_swim_records(
         支持的字段名：distance, training_type, training_plan, pool_length
         支持的运算符：=, <, <=, >, >=
         示例：[("distance", ">=", 1500), ("training_type", "=", "自由泳技术")]
-    - limit: 最大返回记录数，默认30，最大50
+    - page_size: 每页记录数，默认20，最大50
+    - page_token: 分页令牌，首次查询不传，后续分页时传入返回的 next_page_token
     
-    注意：如需泳姿或训练计划的整体汇总表现（总距离、平均心率等），请使用 query_performance。
+    返回说明：
+    - records: 记录列表
+    - has_more: 是否有更多数据
+    - next_page_token: 下一页令牌（仅在 has_more=true 时存在）
+    
+    注意：如需泳姿或训练计划的整体汇总表现（总距离、平均心率等），请使用 query_swimming_performance。
     """
     response = CoachingResponse(success=True, data=None, message="查询成功")
-    if limit > 50:
-        limit = 50
+    
+    # 每页大小限制
+    if page_size > 50:
+        page_size = 50
+    elif page_size < 1:
+        page_size = 20
+    
+    # 构建查询参数（用于 token 验证）
+    query_params = {
+        "start_date": start_date,
+        "end_date": end_date,
+        "stroke": stroke,
+        "filter_expr": filter_expr
+    }
+    
+    # 解析分页 token
+    offset = 0
+    if page_token:
+        is_valid, extracted_offset, _ = validate_and_extract_page_token(
+            page_token, query_params
+        )
+        if not is_valid:
+            response.success = False
+            response.message = "分页令牌无效或已过期，请重新查询"
+            return response
+        offset = extracted_offset
 
     db_manager = ctx.lifespan_context.db
     with db_manager.read_session() as session:
         service = CoachingService(session)
         try:
-            response.data = service.get_swimming_records(
+            records, has_more = service.get_swimming_records(
                 start_date,
                 end_date,
                 strokes=[stroke] if stroke else None,
                 filter_expr=filter_expr,
-                limit=limit
+                limit=page_size,
+                offset=offset
             )
+            
+            result = {
+                "records": records,
+                "has_more": has_more
+            }
+            
+            if has_more:
+                result["next_page_token"] = create_page_token(
+                    query_params,
+                    offset + page_size,
+                    page_size
+                )
+            
+            response.data = result
+            
+        except ValueError as e:
+            response.success = False
+            response.message = "查询失败！" + str(e)
+        except Exception as e:
+            response.success = False
+            response.message = "查询失败！系统错误"
+
+    return response
+
+
+@tool
+async def get_swim_records_segments(
+    ctx: Context,
+    record_numbers: list[str],
+    page_size: int = 20,
+    page_token: str = None
+) -> CoachingResponse:
+    """
+    获取指定记录的游泳分段信息
+
+    适用场景：
+    - 查询了详细记录后，要再查看分析某条训练的分段详细数据
+
+    Arg:
+    - record_numbers: 训练记录编号列表
+    - page_size: 每页记录数，默认20，最大50
+    - page_token: 分页令牌，首次查询不传，后续分页时传入返回的 next_page_token
+    
+    Return:
+    - records: 记录列表
+    - has_more: 是否有更多数据
+    - next_page_token: 下一页令牌（仅在 has_more=true 时存在）
+
+    注意：如需查询记录的详细信息（含有记录编号），请使用 get_swim_records
+    """
+    response = CoachingResponse(success=True, data=None, message="查询成功")
+    
+    # 每页大小限制
+    if page_size > 50:
+        page_size = 50
+    elif page_size < 1:
+        page_size = 20
+    
+    # 构建查询参数（用于 token 验证）
+    query_params = {
+        "record_numbers": record_numbers,
+    }
+    
+    # 解析分页 token
+    offset = 0
+    if page_token:
+        is_valid, extracted_offset, _ = validate_and_extract_page_token(
+            page_token, query_params
+        )
+        if not is_valid:
+            response.success = False
+            response.message = "分页令牌无效或已过期，请重新查询"
+            return response
+        offset = extracted_offset
+
+    db_manager = ctx.lifespan_context.db
+    with db_manager.read_session() as session:
+        service = CoachingService(session)
+        try:
+            records, has_more = service.get_swimming_records_segments(
+                record_ids=record_numbers,
+                limit=page_size,
+                offset=offset
+            )
+            
+            result = {
+                "records": records,
+                "has_more": has_more
+            }
+            
+            if has_more:
+                result["next_page_token"] = create_page_token(
+                    query_params,
+                    offset + page_size,
+                    page_size
+                )
+            
+            response.data = result
+            
         except ValueError as e:
             response.success = False
             response.message = "查询失败！" + str(e)
         except Exception:
             response.success = False
-            response.message = "查询失败！"
+            response.message = "查询失败！系统错误"
 
     return response

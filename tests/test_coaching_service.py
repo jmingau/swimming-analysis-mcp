@@ -202,18 +202,19 @@ class TestCoachingServiceUnit:
         """测试获取空训练记录"""
         mock_session.execute.return_value.mappings.return_value = []
         
-        result = coaching_service.get_swimming_records(
+        records, has_more = coaching_service.get_swimming_records(
             "2026-01-01",
             "2026-01-31"
         )
         
-        assert result == []
+        assert records == []
+        assert has_more is False
 
     def test_get_swimming_records_with_strokes(self, coaching_service, mock_session):
         """测试按泳姿过滤获取记录"""
         mock_session.execute.return_value.mappings.return_value = []
         
-        result = coaching_service.get_swimming_records(
+        result, has_more = coaching_service.get_swimming_records(
             "2026-01-01",
             "2026-01-31",
             strokes=["自由泳"]
@@ -225,7 +226,7 @@ class TestCoachingServiceUnit:
         """测试带limit参数获取记录"""
         mock_session.execute.return_value.mappings.return_value = []
         
-        result = coaching_service.get_swimming_records(
+        result, has_more = coaching_service.get_swimming_records(
             "2026-01-01",
             "2026-01-31",
             limit=10
@@ -392,23 +393,38 @@ class TestCoachingServiceIntegration:
         service = CoachingService(db_session)
         
         # 查询范围外的数据
-        result = service.get_swimming_records(
+        result, has_more = service.get_swimming_records(
             "2020-01-01",
             "2020-01-31"
         )
         
         assert isinstance(result, list)
         assert len(result) == 0
+        assert has_more is False
 
     def test_get_swimming_records_with_filters(self, db_session):
         """测试带过滤条件的记录查询"""
         service = CoachingService(db_session)
         
         # 测试不同的过滤表达式
-        result = service.get_swimming_records(
+        result, has_more = service.get_swimming_records(
             "2020-01-01",
             "2020-01-31",
             filter_expr=[("distance", ">=", 1000)]
         )
         
         assert isinstance(result, list)
+
+    def test_get_swimming_records_segments_real(self, db_session):
+        """测试真实的游泳记录查询"""
+        service = CoachingService(db_session)
+        
+        # 查询范围外的数据
+        result, has_more = service.get_swimming_records_segments(
+            ["2020-01-01",
+            "2020-01-31"]
+        )
+        
+        assert isinstance(result, list)
+        assert len(result) == 0
+        assert has_more is False

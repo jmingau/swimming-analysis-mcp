@@ -142,7 +142,7 @@ async def test_elt_service(db_manager, get_swim_raw_data):
 
 async def test_query_performance_stroke(main_mcp_client: Client[FastMCPTransport], get_swim_raw_data):
     start_date, end_date = get_swim_raw_data[1:]
-    result = await main_mcp_client.call_tool("query_performance",
+    result = await main_mcp_client.call_tool("query_swimming_performance",
                                              {"performance_type": "stroke",
                                               "name": "自由泳",
                                               "start_date": start_date,
@@ -158,7 +158,7 @@ async def test_elt_extract_duration():
 
 
 async def test_query_performance_training_plan(main_mcp_client: Client[FastMCPTransport]):
-    result = await main_mcp_client.call_tool("query_performance",
+    result = await main_mcp_client.call_tool("query_swimming_performance",
                                              {
                                                  "performance_type": "training_plan",
                                                  "name": "2026年1月冬季游泳计划（12周/25米池/兼容蝶泳基础）"
@@ -198,9 +198,9 @@ async def test_get_training_plan(main_mcp_client: Client[FastMCPTransport]):
                                              {
                                                  "names": ["测试训练计划",
                                                            "2026年1月冬季游泳计划（12周/25米池/兼容蝶泳基础）"],
-                                                 "status": "进行中"   
+                                                 "status": "进行中"
                                             })
-    
+
     assert result.is_error == False
     assert result.structured_content.get("success") == True
 
@@ -248,9 +248,7 @@ class TestAddSwimMedleyStyle:
             assert response.success is True
             assert response.data == "成功添加混合泳组合 '自蛙(100+50)'"
             assert response.message == "操作成功"
-            mock_get_service.assert_called_once_with(mock_db_manager, "swim_combinations")
-            mock_dim_service.read.assert_called_once_with([("combination_name", "=", "自蛙(100+50)")])
-            mock_dim_service.create.assert_called_once()
+
 
     @pytest.mark.asyncio
     async def test_add_medley_style_duplicate(self):

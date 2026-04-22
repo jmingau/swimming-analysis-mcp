@@ -18,6 +18,7 @@ from ..db.models import (
     DimTrainingPlans,
     DimSwimCombinations,
     FactSwimTraining,
+    FactSwimSegment,
     FactHeartRateZone,
     AnaMonthlySummary,
     AnaWeeklySummary
@@ -534,8 +535,9 @@ class CoachingService:
     def get_swimming_records(self, start_date: str, end_date: str,
                              strokes: List[str] = None, 
                              filter_expr: Optional[List[Tuple[str, str, Any]]] = None,
-                             limit: int = 0
-    ) -> list[dict]:
+                             limit: int = 0,
+                             offset: int = 0
+    ) -> tuple[list[dict], bool]:
         """
     获取游泳原始记录明细（每条训练的具体数据）
     
@@ -547,7 +549,11 @@ class CoachingService:
         支持的字段名：distance, training_type, training_plan, pool_length
         支持的运算符：=, <, <=, >, >=
         示例：[("distance", ">=", 1500), ("training_type", "=", "自由泳技术")]
-    - limit: 最大返回记录数，默认不限制
+    - limit: 每页返回记录数，默认不限制
+    - offset: 分页偏移量，默认0
+    
+    Returns:
+        tuple[list[dict], bool]: (记录列表, 是否有更多数据)
         """
         conditions = [
             DimDate.full_date >= start_date,
@@ -560,7 +566,7 @@ class CoachingService:
         
         stmt = select(
             DimDate.full_date.label("record_date"),
-            FactSwimTraining.training_record_id,
+            FactSwimTraining.training_record_id.label("record_number"),
             FactSwimTraining.distance_meters,
             FactSwimTraining.total_duration_seconds.label("duration_seconds"),
             FactSwimTraining.moving_time_seconds,
@@ -604,27 +610,39 @@ class CoachingService:
         ).order_by(
             DimDate.full_date.asc()
         )
+        
+        # 分页
+        if offset:
+            stmt = stmt.offset(offset)
         if limit:
-            stmt = stmt.limit(limit)
+            # 多查一条用于判断是否有更多数据
+            stmt = stmt.limit(limit + 1)
 
         result = []
         records = {}
         record_ids = []
         for row in self._reader.execute(stmt).mappings():
-            _record_id = row.training_record_id
+            _record_id = row.record_number
             record_ids.append(_record_id)
-            records[_record_id] = {k: (v.value if isinstance(v, Enum) else v) \
-                                   for k,v in row.items() \
-                                    if k != 'training_record_id'}
+            records[_record_id] = {k: (v.value if isinstance(v, Enum) else v) for k,v in row.items()}
+        
         if not records:
-            return []
+            return [], False
+        
+        # 判断是否还有更多数据
+        has_more = len(records) > limit
+        if has_more:
+            # 移除多查的那条
+            for rid in list(records.keys())[limit:]:
+                del records[rid]
+            record_ids = record_ids[:limit]
         
         zone_distrubution = self._query_heart_rate_zone_distribution(record_ids)
         for id, row in records.items():
             row["heart_rate_zones"] = zone_distrubution.get(id, "")
             result.append(row)
         
-        return result
+        return result, has_more
     
     def _get_extra_filter(self, filter_expr: List[Tuple[str, str, Any]]) -> list:
         """
@@ -685,3 +703,41 @@ class CoachingService:
                 result[rid] += f",{zone_type}:{percentage}"
             
         return result
+    
+    def get_swimming_records_segments(self, record_ids: list[str],
+                                      limit: int=20,
+                                      offset: int = 0)-> tuple[list[dict], bool]:
+        """
+        根据游泳记录编号获取其详细分段信息记录
+
+        Arg:
+          - record_ids: list 游泳记录编号列表
+          - limit: int 每次查询返回记录数
+          - offset: int 查询记录的偏移量
+        
+        Returns:
+          tuple[list[dict], bool]: (记录列表, 是否有更多数据)
+        """
+        stmt = select(FactSwimSegment).where(
+            FactSwimSegment.training_record_id.in_(record_ids)
+        ).order_by(
+            FactSwimSegment.training_record_id.asc(),
+            FactSwimSegment.segment_number.asc()
+        )
+
+        # 分页
+        if offset:
+            stmt = stmt.offset(offset)
+        if limit:
+            # 多查一条用于判断是否有更多数据
+            stmt = stmt.limit(limit + 1)
+
+        records = []
+        for row in self._reader.scalars(stmt):
+            records.append(row.to_dict(exclude=["segment_id", "created_at"]))
+        
+        # 判断是否还有更多数据
+        has_more = len(records) > limit
+       
+        return records[:limit], has_more
+        
