@@ -52,18 +52,62 @@ def _swolf_trend(swolfs: list[int]) -> str:
     return "stable"
 
 
+def _to_datetime(datetime_str: str) -> datetime:
+    """
+    Convert datetime string to datetime.
+    
+    Args:
+        datetime_str: datetime string
+    Returns:
+        datetime
+    """
+
+    try:
+        return pd.to_datetime(datetime_str)
+    except Exception as e:
+        raise ValueError(f"Cannot parse datetime: {datetime_str}")
+
+
+def _normalize_date(date: str) -> str:
+    """
+    Normalize date string to YYYY-MM-DD.
+    """
+    return _to_datetime(date).strftime("%Y-%m-%d")
+
+
+def _calculate_query_period_days(period_start: str, period_end: str) -> tuple[str,str,int]:
+    """
+    计算查询期间的总天数
+    
+    参数:
+        period_start: 查询开始日期
+        period_end: 查询结束日期
+    
+    返回:
+        开始日期(YYYY-MM-DD), 结束日期(YYYY-MM-DD), 总天数
+    """
+    start_date = _to_datetime(period_start).date()
+    end_date = _to_datetime(period_end).date()
+    
+    # 计算天数差（包含结束日）
+    delta = (end_date - start_date).days + 1
+    
+    return start_date.strftime("%Y-%m-%d"), end_date.strftime("%Y-%m-%d"), delta
+
 # ---------------------------------------------------------------------------
 # Coaching Service
 # ---------------------------------------------------------------------------
 @dataclass
 class PoolPerformance:
+    pool_length: str
     sessions_count: int
     total_distance_meters: int
+    distance_sessions_count: dict[str, int]
     total_duration_seconds: float
     total_moving_duration: float
     avg_pace_seconds: float
     best_pace_seconds: float
-    avg_strote_rate: int
+    avg_stroke_rate: int
     avg_stroke_distance_cm: int
     best_stroke_distance_cm: int
     avg_swolf: int
@@ -78,7 +122,9 @@ class StrokePerformance:
     period_start: str
     period_end: str
     sessions_count: int
+    medley_sessions_count: dict[str, int]
     total_distance_meters: int
+    distance_sessions_count: dict[str, int]
     total_duration_seconds: float
     total_moving_duration: float
     total_calories: int
@@ -98,6 +144,7 @@ class TrainingTypePerformance:
     period_end: str
     sessions_count: int
     total_distance_meters: int
+    distance_sessions_count: dict[str, int]
     total_duration_seconds: float
     total_moving_duration: float
     total_calories: int
@@ -119,10 +166,12 @@ class TrainingPlanPerformance:
     plan_weeks: str  #计划周数
     period_start: str  #查询开始日期
     period_end: str  #查询结束日期
-    period_weeks: int  #查询阶段周数
-    period_days: int  #查询阶段天数
+    query_period_days: int  # 从period_start到period_end包含的总天数
+    training_weeks: int  #训练记录跨越的不同ISO周数
+    training_days: int  #实际有训练的天数
     sessions_count: int
     total_distance_meters: int
+    distance_sessions_count: dict[str, int]
     total_duration_seconds: float
     total_moving_duration: float
     total_calories: int
@@ -134,6 +183,10 @@ class CoachingService:
     CoachingService provides a thin wrapper around the underlying database.
     """
     def __init__(self, reader: Session):
+        """
+        Args:
+            reader: SQLAlchemy session
+        """
         self._reader = reader
 
     def get_stroke_performance(
@@ -158,13 +211,16 @@ class CoachingService:
         swim_style = self._query_swim_style(stroke)
         if not swim_style:
             raise ValueError(f"Invalid stroke: {stroke}")
-        
+        start_date = _normalize_date(start_date)
+        end_date = _normalize_date(end_date)
         performance = StrokePerformance(**{
             "stroke": stroke,
             "period_start": start_date,
             "period_end": end_date,
             "sessions_count": 0,
+            "medley_sessions_count": {},
             "total_distance_meters": 0,
+            "distance_sessions_count": {},
             "total_duration_seconds": 0,
             "total_moving_duration": 0,
             "total_calories": 0,
@@ -192,24 +248,45 @@ class CoachingService:
     def _query_swim_style(self, stroke: str) -> DimSwimStyles | None:
         """
         Query swim style
+        
+        Args:
+            stroke: Swim style name
+        
+        Returns:
+            DimSwimStyles | None
         """
         stmt = select(DimSwimStyles).where(DimSwimStyles.style_name == stroke)
         return self._reader.scalar(stmt)
     
-    def _agg_stroke_performance(self, sessions: list[dict] | pd.DataFrame,
+    def _agg_stroke_performance(self,
+                                sessions: list[dict] | pd.DataFrame,
                                 dominant_zones: list[dict],
                                 period_start: str,
                                 period_end: str) -> StrokePerformance:
         """
         Aggregate stroke performance
+
+        Args:
+            sessions: Sessions data
+            dominant_zones: Dominant zones data
+            period_start: Period start date
+            period_end: Period end date
+
+        Returns:
+            StrokePerformance
         """
         sessions_df = pd.DataFrame(sessions)
+        stroke = sessions_df["style_name"].iloc[0]
+        sessions_df = pd.DataFrame(sessions)
+        total_distance, distance_counts = self._count_distance_meters(sessions_df['distance_meters'])
         performance_dict = {
-            "stroke": sessions_df["style_name"].iloc[0],
+            "stroke": stroke,
             "period_start": period_start,
             "period_end": period_end,
             "sessions_count": len(sessions),
-            "total_distance_meters": sum(sessions_df["distance_meters"]),
+            "medley_sessions_count": sessions_df["medley_style_name"].value_counts().to_dict(),
+            "total_distance_meters": total_distance,
+            "distance_sessions_count": distance_counts,
             "total_duration_seconds": sum(sessions_df["total_duration_seconds"]),
             "total_moving_duration": sum(sessions_df["moving_time_seconds"]),
             "total_calories": sum(sessions_df["calories_burned"]),
@@ -223,14 +300,17 @@ class CoachingService:
             stroke_rate = group.loc[group["stroke_rate"]>0, "stroke_rate"]
             stroke_distance = group.loc[group["stroke_distance"]>0, "stroke_distance"]
             swolf_raw = group.loc[group["swolf_raw"]>0, "swolf_raw"]
+            group_distance, group_distance_counts = self._count_distance_meters(group['distance_meters'])
             performance_dict["pool_performance"][pool_length] = PoolPerformance(**{
+                "pool_length": pool_length,
                 "sessions_count": len(group),
-                "total_distance_meters": sum(group["distance_meters"]),
+                "total_distance_meters": group_distance,
+                "distance_sessions_count": group_distance_counts,
                 "total_duration_seconds": sum(group["total_duration_seconds"]),
                 "total_moving_duration": sum(group["moving_time_seconds"]),
                 "avg_pace_seconds": round(group["avg_pace_seconds_per_100m"].mean(),1),
                 "best_pace_seconds": min(group["avg_pace_seconds_per_100m"]),
-                "avg_strote_rate": round(stroke_rate.mean()) if not stroke_rate.empty else 0,
+                "avg_stroke_rate": round(stroke_rate.mean()) if not stroke_rate.empty else 0,
                 "avg_stroke_distance_cm": round(stroke_distance.mean()) if not stroke_distance.empty else 0,
                 "best_stroke_distance_cm": max(group["stroke_distance"]),
                 "avg_swolf": round(swolf_raw.mean()) if not swolf_raw.empty else 0,
@@ -239,7 +319,23 @@ class CoachingService:
                 "pace_trend": _pace_trend(group["avg_pace_seconds_per_100m"].tolist())
             })
         
-        return StrokePerformance(**performance_dict)
+        return StrokePerformance(**performance_dict)     
+    
+    def _count_distance_meters(self, distance_series: pd.Series) -> tuple[int, dict[str, int]]:
+        """
+        Count distance meters and return a tuple of (total_distance_meters, distance_counts)
+        
+        Arg:
+        distance_series: Series of distances
+
+        Returns:
+        total_distance_meters: Total distance meters
+        distance_counts: Dictionary of distance counts
+        """
+        _copy = distance_series.dropna()
+        total = sum(_copy)
+        distance_counts = _copy.value_counts().to_dict()
+        return total, distance_counts
 
     def get_training_type_performance(
         self,
@@ -264,6 +360,8 @@ class CoachingService:
         if not training_type:
             raise ValueError(f"Invalid training type: {training_type_name}")
         
+        start_date = _normalize_date(start_date)
+        end_date = _normalize_date(end_date)
         performance = TrainingTypePerformance(**{
             "training_type": training_type_name,
             "training_purpose": training_type.training_purpose,
@@ -272,6 +370,7 @@ class CoachingService:
             "period_end": end_date,
             "sessions_count": 0,
             "total_distance_meters": 0,
+            "distance_sessions_count": {},
             "total_duration_seconds": 0,
             "total_moving_duration": 0,
             "total_calories": 0,
@@ -305,6 +404,7 @@ class CoachingService:
         Aggregate training type performance
         """
         sessions_df = pd.DataFrame(sessions)
+        total_distance_meters, distance_counts = self._count_distance_meters(sessions_df['distance_meters'])
         performance_dict = {
             "training_type": sessions_df["training_type_name"].iloc[0],
             "training_purpose": sessions_df["training_purpose"].iloc[0],
@@ -312,7 +412,8 @@ class CoachingService:
             "period_start": period_start,
             "period_end": period_end,
             "sessions_count": len(sessions),
-            "total_distance_meters": sum(sessions_df["distance_meters"]),
+            "total_distance_meters": total_distance_meters,
+            "distance_sessions_count": distance_counts,
             "total_duration_seconds": sum(sessions_df["total_duration_seconds"]),
             "total_moving_duration": sum(sessions_df["moving_time_seconds"]),
             "total_calories": sum(sessions_df["calories_burned"]),
@@ -352,7 +453,7 @@ class CoachingService:
         
         start_date = start_date or training_plan.start_date
         end_date = end_date or training_plan.end_date or datetime.now().strftime("%Y-%m-%d")
-        
+        start_date, end_date, days = _calculate_query_period_days(start_date, end_date)
         performance=TrainingPlanPerformance(**{
             "training_plan": training_plan_name,
             "plan_start_at": training_plan.start_date,
@@ -361,10 +462,12 @@ class CoachingService:
             "plan_weeks": training_plan.weeks,
             "period_start": start_date,
             "period_end": end_date,
-            "period_weeks": 0,
-            "period_days": 0,
+            "query_period_days": days,
+            "training_weeks": 0,
+            "training_days": 0,
             "sessions_count": 0,
             "total_distance_meters": 0,
+            "distance_sessions_count": {},
             "total_duration_seconds": 0.0,
             "total_moving_duration": 0.0,
             "total_calories": 0,
@@ -378,15 +481,17 @@ class CoachingService:
         sessions = self._query_training_sessions(conditions)
         if sessions:
             sessions_df = pd.DataFrame(sessions)
+            total_distance_meters, distance_counts = self._count_distance_meters(sessions_df['distance_meters'])
             group_by = [
                 FactSwimTraining.style_id,
                 FactSwimTraining.training_type_id
             ]
             dominant_zones = self._query_dominant_zone(start_date, end_date, conditions, group_by)
-            performance.period_weeks = sessions_df["week_of_year"].nunique()
-            performance.period_days = sessions_df["full_date"].nunique()
+            performance.training_weeks = sessions_df["week_of_year"].nunique()
+            performance.training_days = sessions_df["full_date"].nunique()
             performance.sessions_count = len(sessions)
-            performance.total_distance_meters = sum(sessions_df["distance_meters"])
+            performance.total_distance_meters = total_distance_meters
+            performance.distance_sessions_count = distance_counts
             performance.total_duration_seconds = sum(sessions_df["total_duration_seconds"])
             performance.total_moving_duration = sum(sessions_df["moving_time_seconds"])
             performance.total_calories = sum(sessions_df["calories_burned"])
@@ -494,7 +599,9 @@ class CoachingService:
         )
         result = []
         for row in self._reader.execute(stmt).mappings():
-            result.append({k: (v.value if isinstance(v, Enum) else v) for k,v in row.items()})
+            _r = {k: (v.value if isinstance(v, Enum) else v) for k,v in row.items()}
+            _r["total_seconds"] = round(_r["total_seconds"], 2)
+            result.append(_r)
 
         return result
     
@@ -653,33 +760,15 @@ class CoachingService:
         支持的运算符：=, <, <=, >, >=
         示例：[("distance", ">=", 1500), ("training_type", "=", "自由泳技术")]
         """
-        from sqlalchemy.sql.operators import ge, gt, le, lt, eq
+        from ..db.utils import get_extra_filters
 
-        conditions = []
         column_map = {
             "distance": FactSwimTraining.distance_meters,
             "training_type": DimTrainingTypes.training_type_name,
             "training_plan": DimTrainingPlans.training_plan_name,
             "pool_length": FactSwimTraining.pool_length
         }
-        op_map = {
-            "=": eq,
-            "<": lt,
-            "<=": le,
-            ">": gt,
-            ">=": ge,
-        }
-        for field, op, value in filter_expr:
-            col = column_map.get(field)
-            if col is None:
-                raise ValueError(f"Unknown field: {field}")  # 忽略未知字段
-            compare_func = op_map.get(op)
-            if compare_func is None:
-                raise ValueError(f"Unknown operator: {op}")
-            # 构建比较表达式，例如 col >= value
-            conditions.append(compare_func(col, value))
-
-        return conditions
+        return get_extra_filters(filter_expr, column_map)
     
     def _query_heart_rate_zone_distribution(self, training_record_ids: list[str]) -> dict[str,str]:
         """

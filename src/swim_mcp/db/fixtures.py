@@ -13,7 +13,6 @@ from .models.processed_data import (
     DimSwimStyles,
     DimTrainingTypes,
     DimSwimCombinations,
-    DimPools,
     DimTrainingPlans
 )
 from datetime import datetime
@@ -26,8 +25,7 @@ FIXTURES = [
     ('dim_swim_styles', DimSwimStyles),
     ('dim_training_types', DimTrainingTypes),
     ('dim_training_plans', DimTrainingPlans),
-    ('dim_swim_combinations', DimSwimCombinations),
-    ('dim_pools', DimPools)
+    ('dim_swim_combinations', DimSwimCombinations)
 ]
 
 def get_fixtures_dir(data_path: str, mkdir: bool=False) -> Path:

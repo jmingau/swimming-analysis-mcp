@@ -21,9 +21,7 @@ htmlcov/
 .env.ci
 .env.staging
 .env.local
-conf/*.yaml
-conf/*.yml
-conf/*.json
+conf/*
 !conf/*.example.yaml
 !conf/*.example.yml
 !conf/*.template.yaml

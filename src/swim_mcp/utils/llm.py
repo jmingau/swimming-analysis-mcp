@@ -5,9 +5,24 @@ utils/llm.py
 from openai import OpenAI
 from typing_extensions import TypedDict
 from typing import List
-import json
+from pathlib import Path
+import json, os
 
 
+# -----------------
+# utils helper
+# -----------------
+def read_system_prompt(file_path: str) -> str:
+    """通过文件读取系统提示"""
+    _path = Path(file_path)
+    if _path.exists():
+        return _path.read_text()
+    return None
+
+
+# ------------------
+# classes
+# ------------------
 class SwimSegmentData(TypedDict):
     """游泳记录分段数据信息"""
     training_record_id: str # 游泳记录ID
@@ -46,8 +61,9 @@ class SwimSegmentParser:
         pass
 
     def _system_prompt(self):
-        return  """
-你是游泳数据提取助手。从分段备注中提取结构化数据，返回所有有效分段的平坦列表（每个分段包含 `training_record_id`）。
+        prompt_file = os.getenv('SWIM_LLM_SEGMENT_PROMPT_FILE')
+        prompt = read_system_prompt(prompt_file) if prompt_file else None
+        return prompt or """你是游泳数据提取助手。从分段备注中提取结构化数据，返回所有有效分段的平坦列表（每个分段包含 `training_record_id`）。
 
 ### 分段存在性判断
 一个分段被视为**有效分段**，必须满足以下**任一条件**：
@@ -62,12 +78,12 @@ class SwimSegmentParser:
 - 所有分段合并到 `segments` 数组中返回。
 
 ### 字段规则
-- **类型**：基本=单程(25/50m)；聚合=多段组合(50m,175m等)；手动=用户按键(分解/时间训练)。
+- **类型**：基本=单程(25/50m)；聚合=多段组合(100m,175m等)；手动=用户按键(打腿/分解/时间训练)。
 - **泳姿**：基本段用具体泳姿；聚合段若由多种泳姿组合且未细分，用“混合泳”或“混合泳-组合”(如“混合泳-自蛙”)；手动训练含动作名(如“蝶泳-垂直打腿”)。
 - **距离**：常规分段填入实际距离（米）；时间训练距离=0，配速等置0。
 - **用时**：根据备注中的时间信息转换为秒（`mm'ss.t` → 秒；纯数字秒 → 直接使用）。
 - **配速**：未提供且距离>0和用时 > 0时，计算 `(用时/距离)*100`，保留1位小数，否则填 `0`。
-- **缺失**：心率/SWOLF/划频未提供则填0。
+- **缺失**：心率/SWOLF/划频未提供则填`0`。
 
 ### 简例
 - 无分段 → segments=[]
@@ -97,6 +113,7 @@ class OpenAIHandler:
         self._openai_client = OpenAI(api_key=api_key, base_url=base_url)
         self._model_name = model_name
         self._is_stream_request = is_stream
+        self._system_prompt_ = self._system_prompt()
     
     def _get_tool_call(self, completion):
         """
@@ -156,7 +173,7 @@ class OpenAISwimSegmentParser(SwimSegmentParser, OpenAIHandler):
         response = self._openai_client.chat.completions.create(
             model=self._model_name,
             messages=[
-                {"role": "system", "content": self._system_prompt()},
+                {"role": "system", "content": self._system_prompt_},
                 {"role": "user", "content": self._input_prompt(records)}
             ],
             tools=[{"type": "function", "function": function_schema}],
@@ -272,8 +289,12 @@ class MonthlyAnalyzer:
         pass
 
     def _system_prompt(self):
-        return """
-你是游泳教练，分析中年业余爱好者月度数据。基于数据，不臆测。
+        """
+        系统提示
+        """
+        prompt_file = os.getenv('SWIM_LLM_MONTH_SUMMARY_PROMPT_FILE')
+        prompt = read_system_prompt(prompt_file) if prompt_file else None
+        return prompt or """你是游泳教练，分析中年业余爱好者月度数据。基于数据，不臆测。
 
 输入：日期、泳姿、距离(m)、用时(s)、配速(s/100m)、心率、SWOLF、池长、划频、划距(cm)、感受、训练类型。
 
@@ -314,7 +335,7 @@ class OpenAIMonthlyAnalyzer(MonthlyAnalyzer, OpenAIHandler):
         response = self._openai_client.chat.completions.create(
             model=self._model_name,
             messages=[
-                {"role": "system", "content": self._system_prompt()},
+                {"role": "system", "content": self._system_prompt_},
                 {"role": "user", "content": self._input_prompt(records)}
             ],
             tools=[{"type": "function", "function": function_schema}],

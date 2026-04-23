@@ -6,7 +6,7 @@ from datetime import datetime
 from dataclasses import dataclass
 from typing import Any
 from sqlalchemy.orm import Session
-from sqlalchemy import select
+from sqlalchemy import select, insert
 from ..db.models.base import ProcessedData
 from ..db.enums import PoolLengthEnum
 from ..db.models.processed_data import (
@@ -114,7 +114,7 @@ class FactSwimTrainingTransformer(Transformer):
     """
     训练数据事实表转换器
     """
-    def __init__(self, fields_map: FactSwimTrainingMap, read_session: Session):
+    def __init__(self, fields_map: FactSwimTrainingMap, write_session: Session):
         """
         初始化转换器
 
@@ -122,7 +122,7 @@ class FactSwimTrainingTransformer(Transformer):
             fields_map: 字段映射关系，格式：{field_name: key in data row}
         """
         self._fields_map = fields_map
-        self._read_session = read_session
+        self._write_session = write_session
         self._dim_id_cache = {}
         self._data_parsers = {
                         "training_record_id": (self._get_record_id, []),
@@ -232,12 +232,25 @@ class FactSwimTrainingTransformer(Transformer):
             fk_date = to_datetime(fk_str)
             fk_str = fk_date.strftime("%Y-%m-%d")
         if table not in self._dim_id_cache or fk_str not in self._dim_id_cache:
-            column = getattr(db_model, foreign_key)
-            id_column = getattr(db_model, id_key)
-            id_value = self._read_session.scalar(select(id_column).where(column == fk_str))
+            try:
+                column = getattr(db_model, foreign_key)
+                id_column = getattr(db_model, id_key)
+                id_value = self._write_session.scalar(select(id_column).where(column == fk_str))
+            except Exception as e:
+                raise ValueError(f"Failed to get relationship ID for {fk_str}")
             if table not in self._dim_id_cache:
                 self._dim_id_cache[table] = {}
-            self._dim_id_cache[table][fk_str] = id_value or 0
+            if not id_value:
+                try:
+                    new_value = {foreign_key: fk_str}
+                    if is_date_key:
+                        new_value = db_model.create_raw_data(fk_date.date())
+                    id_value = self._write_session.execute(insert(db_model).values(
+                        **new_value
+                    )).inserted_primary_key[0]
+                except Exception as e:
+                    raise ValueError(f"Failed to create new relationship ID for {fk_str}")
+            self._dim_id_cache[table][fk_str] = id_value
 
         return self._dim_id_cache[table][fk_str]
 
@@ -373,21 +386,6 @@ class FactHeartRateZoneTransformer(Transformer):
 # -----------
 # Utils
 # -----------
-
-def to_datetime(datetime_str: str) -> datetime:
-    """
-    Convert datetime string to datetime.
-    
-    Args:
-        datetime_str: datetime string
-    Returns:
-        datetime
-    """
-    import pandas as pd
-
-    return pd.to_datetime(datetime_str)
-
-
 def parse_duration_to_seconds(duration_str: str) -> float:
     """
     Convert duration string to total seconds.

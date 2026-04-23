@@ -15,6 +15,7 @@ from ..enums import (
     TrainPlanStatuEnum
 )
 from datetime import date
+from typing import Any
 
 
 # ============================================
@@ -78,22 +79,6 @@ class DimDate(ProcessedData):
             'is_weekend': week_day in [6, 7],
             'season': _SEASON_NAMES_ZH[month]
         }
-
-
-class DimPools(ProcessedData):
-    """Pool dimension table"""
-    __tablename__ = 'dim_pools'
-    __table_args__ = (
-        CheckConstraint('pool_length IN (25, 50)', name='dim_pools_pool_length_check'),
-    )
-    
-    pool_id = Column(Integer, primary_key=True, autoincrement=True, comment='泳池ID')
-    pool_name = Column(String(100), nullable=False, comment='泳池名称')
-    pool_length = Column(SmallInteger, nullable=False, comment='泳池长度,单位米')
-    swolf_conversion_factor = Column(Float, default=1.0, comment='SWOLF转换因子')
-    typical_water_temp_min = Column(SmallInteger, comment='泳池水温最小值,单位摄氏度')
-    typical_water_temp_max = Column(SmallInteger, comment='泳池水温最大值,单位摄氏度')
-    created_at = Column(DateTime, default=func.current_timestamp(), comment='创建时间')
 
 
 class DimSwimCombinations(ProcessedData):
@@ -288,7 +273,6 @@ class FactHeartRateZone(ProcessedData):
 __all__ = [
     # Dimension tables
     'DimDate',
-    'DimPools',
     'DimSwimCombinations',
     'DimSwimStyles',
     'DimTrainingTypes',
