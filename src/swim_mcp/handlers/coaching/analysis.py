@@ -76,7 +76,7 @@ async def query_swimming_performance(
             response.message = "查询失败！" + str(e)
         except Exception as e:
             response.success = False
-            response.message = "查询失败！系统错误" + str(e)
+            response.message = "查询失败！系统错误"
 
     return response
 

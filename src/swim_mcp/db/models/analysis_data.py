@@ -48,10 +48,10 @@ class AnaWeeklySummary(AnalysisData):
     total_distance = Column(Integer, nullable=False, default=0, comment='训练距离,单位米')
     total_duration = Column(Float, nullable=False, comment='总训练时长,单位秒')
     total_moving_duration = Column(Float, nullable=False, comment='总移动时间,单位秒（不包含休息时间）')
-    avg_pace = Column(Float, comment='平均配速,单位秒/100米')
+    avg_pace_sec_per_100m = Column(Float, comment='平均每百米配速（秒）=总移动时间 / (训练距离 / 100)')
     avg_heart_rate = Column(Float, comment='平均心率,单位BPM')
-    training_frequency = Column(Integer, nullable=False, default=0, comment='训练频率（按实际周训练日数计算）')
-    main_stroke_distribution = Column(JSON, comment='主要泳姿分布')
+    training_days = Column(Integer, nullable=False, default=0, comment='本周有训练的天数（按实际周训练日数计算）')
+    stroke_summary = Column(JSON, comment="泳姿分布 {泳姿: 距离或次数}")
     total_calories = Column(Integer, comment='消耗卡路里,单位千卡')
     updated_at = Column(DateTime, default=func.current_timestamp(), comment='更新时间')
 

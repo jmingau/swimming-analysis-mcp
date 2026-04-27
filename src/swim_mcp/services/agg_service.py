@@ -98,17 +98,15 @@ class AggService:
                     "total_duration": round(sum(week_group["total_duration_seconds"]),2),
                     "total_moving_duration": total_moving_duration,
                     "total_calories": sum(week_group["calories_burned"]),
-                    "avg_pace": round(total_moving_duration/total_distance*100, 2) if total_distance > 0 else 0.0,
+                    "avg_pace_sec_per_100ms": round(total_moving_duration/total_distance*100, 2) if total_distance > 0 else 0.0,
                     "avg_heart_rate": round(week_group["avg_heart_rate"].mean()),
-                    "training_frequency": week_group["full_date"].nunique(),
-                    "main_stroke_distribution": {},
+                    "training_days": week_group["full_date"].nunique(),
+                    "stroke_summary": {},
                 }
                 for stroke, sub_group in week_group.groupby("style_name"):
-                    summary["main_stroke_distribution"][stroke] = {
-                        "total_sessions": len(sub_group),
-                        "total_distance": sum(sub_group["distance_meters"]),
-                        "total_duration": round(sum(sub_group["total_duration_seconds"]),2),
-                        "total_moving_duration": round(sum(sub_group["moving_time_seconds"]),2),
+                    summary["stroke_summary"][stroke] = {
+                        "sessions": len(sub_group),
+                        "distance": sum(sub_group["distance_meters"])
                     }
                 result.append(summary)
         return result
