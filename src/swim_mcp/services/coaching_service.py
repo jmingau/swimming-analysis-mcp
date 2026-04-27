@@ -331,8 +331,7 @@ class CoachingService:
         """
         sessions_df = sessions if isinstance(sessions, pd.DataFrame) else pd.DataFrame(sessions)
         stroke = sessions_df["style_name"].iloc[0]
-        total_distance, distance_counts = compute_distance_distribution_from_records(
-            sessions_df, 'distance_meters')
+        total_distance, distance_counts = compute_distance_distribution_from_records(sessions_df)
         performance_dict = {
             "query_period_start": start_date,
             "query_period_end": end_date,
@@ -629,20 +628,13 @@ class CoachingService:
             FactSwimTraining.calories_burned,
             FactSwimTraining.pool_length,
             DimDate.full_date,
-            DimDate.week_of_year,
             DimSwimStyles.style_name,
             DimSwimCombinations.combination_name.label("medley_style_name"),
             DimSwimCombinations.description.label("medley_style_description"),
-            DimTrainingTypes.training_type_id,
             DimTrainingTypes.training_type_name,
             DimTrainingTypes.training_purpose,
             DimTrainingTypes.activity_category.label("training_category"),
-            DimTrainingPlans.training_plan_id,
-            DimTrainingPlans.training_plan_name,
-            DimTrainingPlans.start_date.label("plan_start_date"),
-            DimTrainingPlans.end_date.label("plan_end_date"),
-            DimTrainingPlans.plan_status,
-            DimTrainingPlans.weeks.label("plan_weeks")
+            DimTrainingPlans.training_plan_name
         ).select_from(FactSwimTraining).join(
             DimDate,
             FactSwimTraining.date_id == DimDate.date_id

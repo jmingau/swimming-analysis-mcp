@@ -19,7 +19,13 @@ from ..utils.llm import OpenAIMonthlyAnalyzer
 from sqlalchemy import select
 from enum import Enum
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
+from ..utils.metric_calculate import (
+    compute_avg_heart_rate_from_records,
+    compute_avg_pace_from_records,
+    compute_avg_swolf_from_records,
+    compute_distance_distribution_from_records
+)
 import pandas as pd
 import calendar
 
@@ -41,6 +47,7 @@ class AggService:
                  llm_api_key: str, llm_base_url: str,
                  llm_model_name: str, llm_streaming: bool = False):
         self._db_manager = db_manager
+        self._llm_model_name = llm_model_name
         self._monthly_analyzer = OpenAIMonthlyAnalyzer(
             api_key=llm_api_key,
             base_url=llm_base_url,
@@ -88,26 +95,33 @@ class AggService:
                 week_start = week_end - pd.Timedelta(days=6)
                 if week_group.empty:
                     continue
-                total_distance = sum(week_group["distance_meters"])
-                total_moving_duration = round(sum(week_group["moving_time_seconds"]),2)
+                total_distance, distance_counts = compute_distance_distribution_from_records(week_group)
                 summary = {
                     "start_date": week_start, 
                     "end_date": week_end,
                     "total_sessions": len(week_group),
                     "total_distance": total_distance,
-                    "total_duration": round(sum(week_group["total_duration_seconds"]),2),
-                    "total_moving_duration": total_moving_duration,
-                    "total_calories": sum(week_group["calories_burned"]),
-                    "avg_pace_sec_per_100ms": round(total_moving_duration/total_distance*100, 2) if total_distance > 0 else 0.0,
-                    "avg_heart_rate": round(week_group["avg_heart_rate"].mean()),
+                    "total_duration": round(float(week_group["total_duration_seconds"].sum()), 2),
+                    "total_moving_duration": round(float(week_group["moving_time_seconds"].sum()), 2),
+                    "total_calories": int(week_group["calories_burned"].sum()),
+                    "avg_pace_sec_per_100m": compute_avg_pace_from_records(week_group) or 0.0,
+                    "avg_heart_rate": compute_avg_heart_rate_from_records(week_group) or 0,
                     "training_days": week_group["full_date"].nunique(),
-                    "stroke_summary": {},
+                    "stroke_summary": [],
+                    "distance_sessions_distribution": distance_counts
                 }
                 for stroke, sub_group in week_group.groupby("style_name"):
-                    summary["stroke_summary"][stroke] = {
-                        "sessions": len(sub_group),
-                        "distance": sum(sub_group["distance_meters"])
-                    }
+                    if sub_group.empty:
+                        continue
+                    summary["stroke_summary"].append(
+                        {
+                            "stroke": stroke,
+                            "sessions": len(sub_group),
+                            "distance": int(sub_group["distance_meters"].sum()),
+                            "avg_pace_sec_per_100m": compute_avg_pace_from_records(sub_group),
+                            "avg_swolf": compute_avg_swolf_from_records(sub_group, "swolf_raw")
+                        }
+                    )
                 result.append(summary)
         return result
 
@@ -159,24 +173,27 @@ class AggService:
                     max_interval_days = 0
                 else:
                     max_interval_days = int(unique_dates.diff().dt.days.max())
+                total_distance, distance_counts = compute_distance_distribution_from_records(month_group)
                 summary = {
                     "month_date": month_start, 
                     "total_sessions": total_sessions,
-                    "total_distance": sum(month_group["distance_meters"]),
-                    "total_duration": round(sum(month_group["total_duration_seconds"]),2),
-                    "total_moving_duration": round(sum(month_group["moving_time_seconds"]),2),
-                    "avg_training_frequency": round(total_sessions/month_weeks,1),
+                    "training_days": month_group["full_date"].nunique(),
+                    "total_distance": total_distance,
+                    "total_duration": round(float(month_group["total_duration_seconds"].sum()),2),
+                    "total_moving_duration": round(float(month_group["moving_time_seconds"].sum()),2),
+                    "total_calories": int(month_group["calories_burned"].sum()),
+                    "avg_heart_rate": compute_avg_heart_rate_from_records(month_group),
+                    "avg_training_frequency_per_week": round(total_sessions/month_weeks,1),
                     "max_interval_days": max_interval_days,
-                    "stroke_distance_distribution": {},
-                    "stroke_sessions_distribution": {},
-                    "main_stroke_avg_pace": {},
+                    "distance_sessions_distribution": distance_counts,
+                    "stroke_summary": self._agg_monthly_stroke_summary(month_group),
+                    "training_day_distribution": self._agg_monthly_day_distribution(unique_dates),
                     "pace_trend_analysis": "",
-                    "training_day_distribution": self._agg_monthly_day_distribution(month_group),
-                    "main_stroke_technical_indicators": {},
                     "progress_highlights": "",
-                    "existing_issues": ""
+                    "existing_issues": "",
+                    "analysis_generated_at": datetime.now(),
+                    "analysis_model_version": self._llm_model_name
                 }
-                summary.update(self._agg_monthly_stroke_summary(month_group))
                 summary.update(self._get_llm_monthly_comment(month_group))
 
                 result.append(summary)
@@ -184,32 +201,27 @@ class AggService:
         return result
     
     def _agg_monthly_stroke_summary(self, month_group: pd.DataFrame) -> dict:
-        result = {
-            "stroke_distance_distribution": {},
-            "stroke_sessions_distribution": {},
-            "main_stroke_avg_pace": {},
-            "main_stroke_technical_indicators": {},
-        }
+        result = []
         for stroke, sub_group in month_group.groupby("style_name"):
-            total_distance = sum(sub_group["distance_meters"])
-            total_duration = round(sum(sub_group["moving_time_seconds"]),2)
-            result["stroke_distance_distribution"][stroke] = total_distance
-            result["stroke_sessions_distribution"][stroke] = len(sub_group)
-            result["main_stroke_avg_pace"][stroke] = round(total_duration/total_distance*100, 2) if total_distance > 0 else 0
-            result["main_stroke_technical_indicators"][stroke] = {
-                "swolf": round(sub_group["swolf_normalized_25m"].mean()),
-                "stroke_rate": round(sub_group["stroke_rate"].mean()),
-                "stroke_distance_cm": round(sub_group["stroke_distance"].mean())
-            }
+            if sub_group.empty:
+                continue
+            result.append({
+                "stroke": stroke,
+                "sessions": len(sub_group),
+                "distance": int(sub_group["distance_meters"].sum()),
+                "avg_pace_sec_per_100m": compute_avg_pace_from_records(sub_group),
+                "avg_swolf": compute_avg_swolf_from_records(sub_group, "swolf_raw")
+            })
 
         return result
     
-    def _agg_monthly_day_distribution(self, month_group: pd.DataFrame) -> dict:
-        result = {}
-        for day, day_group in month_group.groupby("full_date"):
-            result[day.day_name()] = len(day_group)
-
-        return result
+    def _agg_monthly_day_distribution(self, unique_dates: pd.Series) -> dict:
+        """
+        计算月度训练日分布（每个星期几有多少个训练日）。
+        同一天多次训练只算一次。
+        """
+        week_days = unique_dates.dt.day_name().str.lower()
+        return week_days.value_counts().to_dict()
 
     def _get_llm_monthly_comment(self, month_group: pd.DataFrame) -> dict:
         """
