@@ -295,8 +295,8 @@ def compute_avg_pace_from_records(
     """
     从记录集合中计算平均配速（秒/100m），使用总移动时间/总距离。
     """
-    total_distance = _extract_column(data, distance_col).sum()
-    total_moving = _extract_column(data, time_col).sum()
+    total_distance = float(_extract_column(data, distance_col).sum())
+    total_moving = float(_extract_column(data, time_col).sum())
     return get_avg_pace_per_100m(total_moving, total_distance)
 
 
@@ -309,8 +309,8 @@ def compute_avg_stroke_rate_from_records(
     从记录集合中计算平均划频（次/分钟），使用总划次和总移动时间。
     注意：此函数假设 stroke_count_col 直接为每段总划次，而不是划频。
     """
-    total_strokes = _extract_column(data, stroke_count_col).sum()
-    total_moving = _extract_column(data, time_col).sum()
+    total_strokes = int(_extract_column(data, stroke_count_col).sum())
+    total_moving = float(_extract_column(data, time_col).sum())
     return get_avg_stroke_rate(total_strokes, total_moving)
 
 
@@ -323,8 +323,8 @@ def compute_avg_stroke_distance_from_records(
     从记录集合中计算平均划距（厘米），使用总距离和总划次。
     注意：此函数假设 stroke_count_col 直接为每段总划次，而不是划频。
     """
-    total_distance = _extract_column(data, distance_col).sum()
-    total_strokes = _extract_column(data, stroke_count_col).sum()
+    total_distance = float(_extract_column(data, distance_col).sum())
+    total_strokes = int(_extract_column(data, stroke_count_col).sum())
     return get_avg_stroke_distance_cm(total_distance, total_strokes)
 
 
@@ -342,8 +342,8 @@ def compute_avg_swolf_from_records(
     mask = swolf_series.notna() & (swolf_series > 0)
     if mask.sum() == 0:
         return None
-    weighted_sum = (swolf_series[mask] * time_series[mask]).sum()
-    total_time = time_series[mask].sum()
+    weighted_sum = float((swolf_series[mask] * time_series[mask]).sum())
+    total_time = float(time_series[mask].sum())
     return round(weighted_sum / total_time) if total_time > 0 else None
 
 
