@@ -46,9 +46,9 @@ async def query_swimming_performance(
 
     Returns:
         根据类型返回不同的表现数据：
-        - stroke: 泳姿表现（距离、时长、心率、划频、划距、SWOLF等）
-        - training_type: 训练类型表现（含各泳姿细分数据）
-        - training_plan: 训练计划表现（含各训练类型细分数据）
+        - stroke: 泳姿表现（距离、时长、划频、划距、SWOLF等技术指标）
+        - training_type: 训练类型表现（距离、时长、心率占比和泳姿摘要等）
+        - training_plan: 训练计划表现（距离、时长、以及训练类型摘要等）
     """
     response = CoachingResponse(success=True, data=None, message="查询成功")
 
