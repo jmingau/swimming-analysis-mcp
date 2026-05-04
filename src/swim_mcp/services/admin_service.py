@@ -124,6 +124,22 @@ class SwimCombinationsService(AdminService):
 
         return result
     
+    def read(self, filters: list[tuple[str, str, Any]]) -> list[dict]:
+        """
+        读取维度数据
+        """
+        stmt = select(
+            DimSwimCombinations.combination_name.label("name"),
+            DimSwimCombinations.description
+        )
+        condition = self._get_filter(filters)
+        result = []
+        with self._db_manager.read_session() as session:
+            stmt = stmt.where(*condition)
+            for row in session.execute(stmt).mappings():
+                result.append(dict(row))
+        return result
+    
 
 class SwimTrainTypeService(AdminService):
     """
@@ -155,6 +171,28 @@ class SwimTrainTypeService(AdminService):
 
         return result
     
+    def read(self, filters: list[tuple[str, str, Any]]) -> list[dict]:
+        """
+        读取维度数据
+        """
+        stmt = select(
+            DimTrainingTypes.training_type_name.label("name"),
+            DimTrainingTypes.activity_category.label("category"),
+            DimTrainingTypes.training_purpose.label("purpose"),
+            DimTrainingTypes.intensity_level.label("intensity"),
+            DimTrainingTypes.target_heart_rate_range.label("target_hr_zone"),
+            DimTrainingTypes.typical_distance_range.label("distance_range"),
+            DimTrainingTypes.standard_rest_time.label("rest_range_seconds"),
+            DimTrainingTypes.description
+        )
+        condition = self._get_filter(filters)
+        result = []
+        with self._db_manager.read_session() as session:
+            stmt = stmt.where(*condition)
+            for row in session.execute(stmt).mappings():
+                result.append({k: (v.value if isinstance(v, Enum) else v) for k,v in row.items()})
+        return result
+    
 
 class SwimTrainPlanService(AdminService):
     """
@@ -182,6 +220,26 @@ class SwimTrainPlanService(AdminService):
             for row in session.execute(stmt).mappings():
                 result.append({k: (v.value if isinstance(v, Enum) else v) for k,v in row.items()})
 
+        return result
+    
+    def read(self, filters: list[tuple[str, str, Any]]) -> list[dict]:
+        """
+        读取维度数据
+        """
+        stmt = select(
+            DimTrainingPlans.training_plan_name.label("name"),
+            DimTrainingPlans.plan_status.label("status"),
+            DimTrainingPlans.start_date.label("start_at"),
+            DimTrainingPlans.end_date.label("end_at"),
+            DimTrainingPlans.weeks.label("plan_week"),
+            DimTrainingPlans.description
+        )
+        condition = self._get_filter(filters)
+        result = []
+        with self._db_manager.read_session() as session:
+            stmt = stmt.where(*condition)
+            for row in session.execute(stmt).mappings():
+                result.append({k: (v.value if isinstance(v, Enum) else v) for k,v in row.items()})
         return result
     
 

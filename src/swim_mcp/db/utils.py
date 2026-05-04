@@ -153,7 +153,7 @@ def get_extra_filters(filter_expr: list[tuple[str, str, Any]],
         模型列表映射字典的格式为 {"字段名": 模型的列对象}
         如指定模型对象，则使用模型对象中的列进行过滤
     """
-    from sqlalchemy.sql.operators import in_op, eq, gt, lt, ge, le
+    from sqlalchemy.sql.operators import in_op, eq, gt, lt, ge, le, like_op
 
     conditions = []
     op_map = {
@@ -162,7 +162,8 @@ def get_extra_filters(filter_expr: list[tuple[str, str, Any]],
             "<": lt,
             ">": gt,
             "<=": le,
-            ">=": ge
+            ">=": ge,
+            "like": like_op,
         }
     from sqlalchemy.sql.elements import ColumnElement
     from sqlalchemy.orm.attributes import InstrumentedAttribute

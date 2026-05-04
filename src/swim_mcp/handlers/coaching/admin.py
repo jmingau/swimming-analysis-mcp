@@ -92,20 +92,36 @@ async def update_swim_medley_style(
 @tool(tags={"admin", "read"})
 async def get_swim_medley_styles(
     ctx: Context,
-    names: list[str] = None
+    names: list[str] = None,
+    keyword: str = None
 ) -> CoachingResponse:
     """
     读取游泳混合泳组合数据
 
     Args:
-        names: 混合泳组合名称列表, 不传则返回所有
+        names: 混合泳组合名称列表, 精确匹配，优先级高于 keyword
+        keyword: 混合泳组合名称关键字（模糊匹配，当 names 为空时生效）
     """
     response = CoachingResponse(success=True, data=None, message="操作成功")
     db_manager = ctx.lifespan_context.db
     dimension_table = "swim_combinations"
     try:
         dim_service = get_dim_service(db_manager, dimension_table)
-        response.data = dim_service.read_by_names(names)
+        filters = []
+        if names:
+            filters.append(("combination_name", "in", names))
+        elif keyword:
+            filters.append(("combination_name", "like", f"%{keyword}%"))
+        response.data = dim_service.read(filters)
+    except ValueError as e:
+        response.success = False
+        response.message = "操作失败！" + str(e)
+    except TypeError as e:
+        response.success = False
+        response.message = "操作失败！" + str(e)
+    except KeyError as e:
+        response.success = False
+        response.message = "操作失败！" + str(e)
     except Exception:
         response.success = False
         response.message = "操作失败！"
@@ -235,21 +251,34 @@ async def update_training_type(
 @tool(tags={"admin", "read"})
 async def get_training_types(
     ctx: Context,
-    names: list[str] = None
+    names: list[str] = None,
+    keyword: str = None
 ) -> CoachingResponse:
     """
     读取训练类型数据
 
     Args:
-        names: 训练类型名称列表, 不传则返回所有
+        names: 训练类型名称列表, 精确匹配，优先级高于 keyword
+        keyword: 训练类型关键字（模糊匹配，当 names 为空时生效）
     """
     response = CoachingResponse(success=True, data=None, message="操作成功")
     db_manager = ctx.lifespan_context.db
     dimension_table = "swim_train_type"
     try:
         dim_service = get_dim_service(db_manager, dimension_table)
-        response.data = dim_service.read_by_names(names)
+        filters = []
+        if names:
+            filters.append(("training_type_name", "in", names))
+        elif keyword:
+            filters.append(("training_type_name", "like", f"%{keyword}%"))
+        response.data = dim_service.read(filters)
     except KeyError as e:
+        response.success = False
+        response.message = "操作失败！" + str(e)
+    except ValueError as e:
+        response.success = False
+        response.message = "操作失败！" + str(e)
+    except TypeError as e:
         response.success = False
         response.message = "操作失败！" + str(e)
     except Exception:
@@ -373,13 +402,18 @@ async def get_training_plans(
     names: list[str] = None,
     status: str = None,
     start_at: str = None,
-    end_at: str = None
+    end_at: str = None,
+    keyword: str = None
 ) -> CoachingResponse:
     """
     读取训练计划数据
 
     Args:
-        names: 训练计划名称列表, 不传则返回所有
+        names: 训练计划名称列表, 精确匹配，优先级高于 keyword
+        status: 计划状态（进行中、暂停、结束）
+        start_at: 计划开始日期（>=）
+        end_at: 计划结束日期（<=）
+        keyword: 训练计划名称关键字（模糊匹配，当 names 为空时生效）
     """
     response = CoachingResponse(success=True, data=None, message="操作成功")
     db_manager = ctx.lifespan_context.db
@@ -391,15 +425,24 @@ async def get_training_plans(
             response.message = "开始日期不能大于结束日期!"
             return response
     filters = []
-    field_map = {
-        "training_plan_name": ('in', names),
-        "plan_status": ('=', status),
-        "start_date": ('>=', start_date),
-        "end_date": ('<=', end_date)
-    }
-    filters = [
-        (k, v[0], v[1]) for k, v in field_map.items() if v[1]
-    ]
+    # 1. 处理精确名称列表（优先级最高）
+    if names:
+        filters.append(("training_plan_name", "in", names))
+    # 2. 若无精确名称列表但有模糊关键字
+    elif keyword:
+        filters.append(("training_plan_name", "like", f"%{keyword}%"))
+
+    # 3. 状态过滤
+    if status:
+        filters.append(("plan_status", "=", status))
+
+    # 4. 开始日期过滤
+    if start_date:
+        filters.append(("start_date", ">=", start_date))
+
+    # 5. 结束日期过滤
+    if end_date:
+        filters.append(("end_date", "<=", end_date))
     try:
         dim_service = get_dim_service(db_manager, dimension_table)
         response.data = dim_service.read(filters)
