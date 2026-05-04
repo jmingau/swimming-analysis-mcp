@@ -21,7 +21,8 @@ from ..db.models import (
     FactSwimSegment,
     FactHeartRateZone,
     AnaMonthlySummary,
-    AnaWeeklySummary
+    AnaWeeklySummary,
+    AnaPersonalBaselineMetrics
 )
 from ..db.enums import HeartZoneEnum
 from ..utils.metric_calculate import (
@@ -37,6 +38,7 @@ from ..utils.metric_calculate import (
     compute_heart_rate_zone_pct,
     get_trend_with_confidence
 )
+from ..db.utils import get_extra_filters
 import pandas as pd
 
 
@@ -193,8 +195,7 @@ class TrainingTypePerformance:
     #   "stroke": "仰泳",
     #   "sessions": 12,
     #   "distance": 1950,
-    #   "avg_pace_sec_per_100m": 233.4,
-    #   "avg_swolf": 80
+    #   "avg_stroke_distance_cm": 175
     # }
 
 
@@ -520,8 +521,7 @@ class CoachingService:
                     "stroke": stroke,
                     "sessions": len(group),
                     "distance": int(group["distance_meters"].sum()),
-                    "avg_pace_sec_per_100m": compute_avg_pace_from_records(group),
-                    "avg_swolf": compute_avg_swolf_from_records(group, "swolf_raw")
+                    "avg_stroke_distance_cm": compute_avg_stroke_distance_from_records(group)
                 }
             )
         
@@ -778,6 +778,7 @@ class CoachingService:
             FactSwimTraining.stroke_distance.label("stroke_distance_cm"),
             FactSwimTraining.stroke_rate,
             FactSwimTraining.swolf_raw.label("swolf"),
+            FactSwimTraining.swolf_normalized_25m,
             FactSwimTraining.avg_heart_rate,
             FactSwimTraining.max_heart_rate,
             FactSwimTraining.calories_burned,
@@ -856,8 +857,6 @@ class CoachingService:
         支持的运算符：=, <, <=, >, >=
         示例：[("distance", ">=", 1500), ("training_type", "=", "自由泳技术")]
         """
-        from ..db.utils import get_extra_filters
-
         column_map = {
             "distance": FactSwimTraining.distance_meters,
             "training_type": DimTrainingTypes.training_type_name,
@@ -925,4 +924,46 @@ class CoachingService:
         has_more = len(records) > limit
        
         return records[:limit], has_more
+    
+    def get_personal_baseline_metrics(
+            self,
+            strokes: list[str],
+            pool_length: str = None,
+            distance_expr: Optional[Tuple[str, Any]] = None,
+            limit: int=20,
+            offset: int = 0) -> tuple[list[dict], bool, int]:
+        """
+        获取个人基线数据列表
+        """
+        conditions = []
+        # 分页
+        if offset:
+            conditions.append(AnaPersonalBaselineMetrics.metric_id >= offset)
+        if strokes:
+            conditions.append(AnaPersonalBaselineMetrics.stroke.in_(strokes))
+        if pool_length:
+            conditions.append(AnaPersonalBaselineMetrics.pool_length == pool_length)
+        if distance_expr:
+            op, val = distance_expr
+            conditions += get_extra_filters([("distance",op,val)], AnaPersonalBaselineMetrics)
+
+        stmt = select(AnaPersonalBaselineMetrics).where(
+            *conditions
+        ).order_by(
+            AnaPersonalBaselineMetrics.metric_id.asc()
+        )
+
+        if limit:
+            # 多查一条用于判断是否有更多数据
+            stmt = stmt.limit(limit + 1)
+
+        records = []
+        next_offset = offset + 1
+        for row in self._reader.scalars(stmt):
+            records.append(row.to_dict(exclude=["metric_id", "created_at"]))
+            next_offset = int(row.metric_id)
         
+        # 判断是否还有更多数据
+        has_more = len(records) > limit
+       
+        return records[:limit], has_more, next_offset

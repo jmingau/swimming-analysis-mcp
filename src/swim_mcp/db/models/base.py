@@ -33,6 +33,8 @@ class SchemaBaseMixin:
         _dict = {c.name: getattr(self, c.key) for c in self.__table__.columns if c.name not in exclude}
         if include:
             _dict = {k: (v.value if isinstance(v, Enum) else v) for k, v in _dict.items() if k in include}
+        else:
+            _dict = {k: (v.value if isinstance(v, Enum) else v) for k, v in _dict.items()}
             
         return _dict
 

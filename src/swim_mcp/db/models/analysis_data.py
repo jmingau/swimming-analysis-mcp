@@ -4,11 +4,11 @@ Contains analytical and summary tables for the analysis_data schema
 """
 from sqlalchemy import (
     Column, String, Integer, Float, Date, DateTime, JSON,
-    UniqueConstraint, Enum as SQLEnum
+    UniqueConstraint, Enum as SQLEnum, CHAR
 )
 from sqlalchemy.sql import func
 from .base import AnalysisData
-from ..enums import PoolLengthEnum, FeelingType, ProgressTrendType
+from ..enums import PoolLengthEnum
 
 
 class AnaMonthlySummary(AnalysisData):
@@ -63,36 +63,37 @@ class AnaWeeklySummary(AnalysisData):
 
 
 class AnaPersonalBaselineMetrics(AnalysisData):
-    """Personal baseline metrics"""
+    """个人基准指标表 (Personal Best)
+    仅统计 activity_category = '持续游' 的训练记录。
+    混合泳仅统计 combination_name = '标准' 或者 is_official_medley = TRUE 的组合。
+    """
     __tablename__ = 'ana_personal_baseline_metrics'
     __table_args__ = (
         UniqueConstraint('stroke', 'distance', 'pool_length', name='unique_measure'),
     )
-    
-    metric_id = Column(Integer, primary_key=True, autoincrement=True, comment='指标ID')
-    stroke = Column(String(20), nullable=False, comment='泳姿名称')
-    distance = Column(Integer, nullable=False, comment='泳姿距离,单位米')
-    pool_length = Column(SQLEnum(PoolLengthEnum, native_enum=True,
-                                 values_callable=lambda e: [m.value for m in e]),
-                                nullable=False,
-                                comment=f"泳池长度,可选：{[e.value for e in PoolLengthEnum]}")
-    best_time_seconds = Column(Float, comment='最佳配速,单位秒/100米')
-    best_time_date = Column(Date, comment='最佳配速日期，格式：YYYY-MM-DD')
-    best_swolf_value = Column(Integer, comment='最佳SWOLF值')
-    best_heart_rate_efficiency = Column(Float, comment='最佳心率效率')
-    recent_performance_time = Column(Float, comment='最近一次表现配速,单位秒/100米')
-    recent_performance_date = Column(Date, comment='最近一次表现配速日期，格式：YYYY-MM-DD')
-    recent_performance_feeling = Column(SQLEnum(FeelingType, native_enum=True,
-                                                values_callable=lambda e: [m.value for m in e]),
-                                        comment=f"最近一次表现感觉,可选：{[e.value for e in FeelingType]}")
-    progress_trend = Column(SQLEnum(ProgressTrendType, native_enum=True,
-                                    values_callable=lambda e: [m.value for m in e]),
-                            comment=f"训练进度趋势,可选：{[e.value for e in ProgressTrendType]}")
-    next_target_seconds = Column(Float, comment='下一目标配速,单位秒/100米')
-    next_target_type = Column(String(20), comment='目标类型')
-    target_set_date = Column(Date, comment='目标设置日期，格式：YYYY-MM-DD')
-    total_training_sessions = Column(Integer, default=0, comment='训练次数')
-    updated_at = Column(DateTime, default=func.current_timestamp(), comment='更新时间')
+
+    metric_id = Column(Integer, primary_key=True, autoincrement=True, comment='主键')
+    stroke = Column(String(10), nullable=False, comment='泳姿名称')
+    distance = Column(Integer, nullable=False, comment='基准距离(米)')
+    pool_length = Column(
+        # 保持与旧表一致的枚举定义，兼容已有数据库
+        SQLEnum(PoolLengthEnum, native_enum=True,
+                values_callable=lambda e: [m.value for m in e]),
+        nullable=False,
+        comment=f"泳池长度,可选：{[e.value for e in PoolLengthEnum]}"
+    )
+    best_time_seconds = Column(Float, nullable=False, comment='最佳总用时（秒），含转身')
+    best_time_date = Column(Date, nullable=False, comment='最佳用时日期')
+    best_time_session_id = Column(CHAR(14), nullable=False, comment='最佳用时对应训练记录ID')
+    best_pace_sec_per_100m = Column(Float, comment='该次最佳用时的平均配速(秒/100米)')
+    best_swolf = Column(Integer, comment='该次最佳用时的SWOLF')
+    best_time_training_type = Column(String(50), nullable=True,
+                                     comment='创造最佳总用时的那次训练的类型名称，如"自由泳技术间歇（阈值）"')
+    best_moving_time_seconds = Column(Float, nullable=False, comment='全局最佳移动时间（秒），可能与最佳总用时来源不同')
+    best_moving_time_date = Column(Date, nullable=False, comment='创造最佳移动时间的日期')
+    best_moving_time_session_id = Column(CHAR(14), nullable=False, comment='最佳移动对应的训练记录ID')
+    created_at = Column(DateTime, default=func.current_timestamp(), comment='创建时间')
+    updated_at = Column(DateTime, default=func.current_timestamp(), onupdate=func.current_timestamp(), comment='更新时间')
 
 
 __all__ = [

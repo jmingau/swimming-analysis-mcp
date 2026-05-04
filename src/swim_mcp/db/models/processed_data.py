@@ -90,6 +90,8 @@ class DimSwimCombinations(ProcessedData):
     
     combination_id = Column(Integer, primary_key=True, autoincrement=True, comment='组合ID')
     combination_name = Column(String(50), nullable=False, comment='组合名称')
+    is_official_medley = Column(Boolean, nullable=False, default=False,
+                                comment='是否为标准混合泳组合，TRUE 表示标准，FALSE 表示自定义练习组合')
     description = Column(String(200), comment='描述')
     created_at = Column(DateTime, default=func.current_timestamp(), comment='创建时间')
 

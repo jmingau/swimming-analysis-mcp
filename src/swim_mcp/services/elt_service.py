@@ -12,7 +12,7 @@ Usage:
     result = svc.process_raw_sessions(start_date, end_date, 100)
 """
 from typing import Generator
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from sqlalchemy import select, delete
 from ..db.engine import DatabaseManager
 from ..db.models.raw_data import (
@@ -41,11 +41,12 @@ from datetime import datetime
 # ---------------------------------------------------------------------------
 @dataclass
 class ETLResult:
+    success: bool = False
     processed: int = 0
     skipped: int = 0
     failed: int = 0
-    errors: list[str] = field(default_factory=list)
     last_processed_record_date: str = ""
+    message: str = ""
 
 
 # ---------------------------------------------------------------------------
@@ -124,19 +125,24 @@ class ELTService:
         """
         result = ETLResult()
         expected_count = len(raw_rows)
-        with self._db_manager.write_session() as session:
-            for i in range(0, expected_count, chunk_size):
-                chunk = raw_rows[i:i+chunk_size]
-                insert_stmt = get_upsert_stmt(session, chunk,
-                                               RawPersonalSwimmingData, 
-                                               ["record_date"],
-                                               'do_update')
-                cursor_result = session.execute(insert_stmt)
-                result.processed += cursor_result.rowcount
-                if i > 0 and i % (chunk_size * 10) == 0:
-                    session.flush()
-        
-        result.skipped = expected_count - result.processed
+        try:
+            with self._db_manager.write_session() as session:
+                for i in range(0, expected_count, chunk_size):
+                    chunk = raw_rows[i:i+chunk_size]
+                    insert_stmt = get_upsert_stmt(session, chunk,
+                                                RawPersonalSwimmingData, 
+                                                ["record_date"],
+                                                'do_update')
+                    cursor_result = session.execute(insert_stmt)
+                    result.processed += cursor_result.rowcount
+                    if i > 0 and i % (chunk_size * 10) == 0:
+                        session.flush()
+            result.skipped = expected_count - result.processed
+            result.success = True
+            result.message = f"Processed {result.processed} rows, skipped {result.skipped} rows"
+        except Exception as e:
+            result.failed = expected_count
+            result.message = str(e)
         return result
     
     def load_raw_sessions(self, start_date: str, end_date: str,
@@ -152,12 +158,19 @@ class ELTService:
         Yields:
             A list of raw sessions
         """
-        start_dt = to_datetime(start_date).strftime("%Y-%m-%d 00:00:00")
-        end_dt = to_datetime(end_date).strftime("%Y-%m-%d 23:59:59")
+        conditions =[]
+        if start_date:
+            start_dt = to_datetime(start_date).strftime("%Y-%m-%d 00:00:00")
+            conditions.append(RawPersonalSwimmingData.record_date >= start_dt)
+        if end_date:
+            end_dt = to_datetime(end_date).strftime("%Y-%m-%d 23:59:59")
+            conditions.append(RawPersonalSwimmingData.record_date <= end_dt)
+        if not conditions:
+            raise ValueError("Invalid date range")
+
         with self._db_manager.read_session() as session:
             stmt = select(RawPersonalSwimmingData).where(
-                RawPersonalSwimmingData.record_date >= start_dt,
-                RawPersonalSwimmingData.record_date <= end_dt
+                *conditions
             ).order_by(RawPersonalSwimmingData.record_date.asc())
             if batch_size > 0:
                 stmt = stmt.execution_options(yield_per=batch_size)
@@ -281,7 +294,6 @@ class ELTService:
                     "processed": 1000,
                     "skipped": 0,
                     "failed": 0,
-                    "errors": [],
                     "last_processed_record_date": "2023-07-01"
                 }
         """
@@ -291,6 +303,8 @@ class ELTService:
         chunk_size = 1000
         swim_training_data = processed_rows.get('swim_training')
         if not swim_training_data:
+            result.success = True
+            result.message = "没有数据需要处理"
             return result
         with self._db_manager.write_session() as session:
             record_ids = list(map(itemgetter("training_record_id"), swim_training_data))
@@ -328,16 +342,25 @@ class ELTService:
         Process raw sessions into the processed_data dimensional model.
         """
         result = ETLResult()
+        try:
         # load raw sessions
-        for raw_rows in self.load_raw_sessions(start_date, end_date, batch_size):
-            # transform raw sessions
-            processed_rows = self.transform_raw_sessions(raw_rows, choices)
-            # insert processed sessions
-            _r = self.insert_processed_sessions(processed_rows)
-            result.processed += _r.processed
-            result.skipped += _r.skipped
-            last_record_date = raw_rows[-1]["record_date"]
-            result.last_processed_record_date = last_record_date.strftime("%Y-%m-%d %H:%M:%S") \
-                if isinstance(last_record_date, datetime) else last_record_date
+            result.message = "No data to process"
+            for raw_rows in self.load_raw_sessions(start_date, end_date, batch_size):
+                # transform raw sessions
+                processed_rows = self.transform_raw_sessions(raw_rows, choices)
+                # insert processed sessions
+                _r = self.insert_processed_sessions(processed_rows)
+                result.processed += _r.processed
+                result.skipped += _r.skipped
+                last_record_date = raw_rows[-1]["record_date"]
+                result.last_processed_record_date = last_record_date.strftime("%Y-%m-%d %H:%M:%S") \
+                    if isinstance(last_record_date, datetime) else last_record_date
+                result.message = "Processed sessions from {} to {}, processed {} rows, skipped {} rows.".format(
+                    start_date, end_date, result.processed, result.skipped)
+            result.success = True
+        except Exception as e:
+            result.failed = result.processed + result.skipped
+            result.last_processed_record_date = None
+            result.message = str(e)
 
         return result

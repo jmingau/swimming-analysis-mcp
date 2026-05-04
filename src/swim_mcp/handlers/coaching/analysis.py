@@ -89,20 +89,20 @@ async def query_swimming_summary(
     end_date: str = None
 ) -> CoachingResponse:
     """
-查询游泳训练的周度或月度汇总数据。
-- 周表(weekly_summary)：start_date为周一日期(如'2026-03-02')，可选end_date(为周日的日期)，返回该范围内的所有周记录。
-- 月表(monthly_summary)：start_date为月份第一天(如'2026-03-01')，可选end_date(也为月份第一天)，返回该范围内的所有月记录。
+    查询游泳训练的周度或月度汇总数据。
+    - 周表(weekly_summary)：start_date为周一日期(如'2026-03-02')，可选end_date(为周日的日期)，返回该范围内的所有周记录。
+    - 月表(monthly_summary)：start_date为月份第一天(如'2026-03-01')，可选end_date(也为月份第一天)，返回该范围内的所有月记录。
 
-Args:
-    summary_type: 汇总类型(weekly_summary/monthly_summary)
-    start_date: 查询的开始时间(YYYY-MM-DD)
-    end_date: 查询的结束时间(YYYY-MM-DD)，可选，不填则默认为start_date
+    Args:
+        summary_type: 汇总类型(weekly_summary/monthly_summary)
+        start_date: 查询的开始时间(YYYY-MM-DD)
+        end_date: 查询的结束时间(YYYY-MM-DD)，可选，不填则默认为start_date
 
-Return:
-    返回查询的记录，包含如下数据
-    {
-        "summary_type": 汇总信息列表
-    }
+    Return:
+        返回查询的记录，包含如下数据
+        {
+            "summary_type": 汇总信息列表
+        }
     """
     response = CoachingResponse(success=True, data=None, message="查询成功")
     start = to_datetime(start_date)
@@ -155,7 +155,7 @@ async def get_swim_records(
     ctx: Context,
     start_date: str,
     end_date: str,
-    stroke: str = None,
+    strokes: list[str] = None,
     filter_expr: Optional[List[Tuple[str, str, Any]]] = None,
     page_size: int = 20,
     page_token: str = None
@@ -171,9 +171,9 @@ async def get_swim_records(
     参数说明：
     - start_date: 开始日期 YYYY-MM-DD
     - end_date: 结束日期 YYYY-MM-DD
-    - stroke: 泳姿（自由泳/蛙泳/仰泳/蝶泳/混合泳），可选
+    - strokes: 泳姿列表（自由泳/蛙泳/仰泳/蝶泳/混合泳），可选
     - filter_expr: 额外过滤条件，格式为 [("字段名", "运算符", 值), ...]，可选
-        支持的字段名：distance, training_type, training_plan, pool_length
+        支持的字段名：distance, training_type, training_plan, pool_length（'25m' or '50m'）
         支持的运算符：=, <, <=, >, >=
         示例：[("distance", ">=", 1500), ("training_type", "=", "自由泳技术")]
     - page_size: 每页记录数，默认20，最大50
@@ -198,7 +198,7 @@ async def get_swim_records(
     query_params = {
         "start_date": start_date,
         "end_date": end_date,
-        "stroke": stroke,
+        "strokes": strokes,
         "filter_expr": filter_expr
     }
     
@@ -221,7 +221,7 @@ async def get_swim_records(
             records, has_more = service.get_swimming_records(
                 start_date,
                 end_date,
-                strokes=[stroke] if stroke else None,
+                strokes=strokes or None,
                 filter_expr=filter_expr,
                 limit=page_size,
                 offset=offset
@@ -320,6 +320,97 @@ async def get_swim_records_segments(
                 result["next_page_token"] = create_page_token(
                     query_params,
                     offset + page_size,
+                    page_size
+                )
+            
+            response.data = result
+            
+        except ValueError as e:
+            response.success = False
+            response.message = "查询失败！" + str(e)
+        except Exception:
+            response.success = False
+            response.message = "查询失败！系统错误"
+
+    return response
+
+
+@tool
+async def get_swim_best_records(
+    ctx: Context,
+    strokes: list[str] = None,
+    pool_length: str = None,
+    distance_expr: Optional[List[Tuple[str, Any]]] = None,
+    page_size: int = 20,
+    page_token: str = None
+) -> CoachingResponse:
+    """
+    获取个人游泳的最佳记录（仅是“持续游”的训练记录）
+
+    Arg:
+    - strokes: 泳姿列表（自由泳/蛙泳/仰泳/蝶泳/混合泳），可选
+    - pool_length: 泳池长度（'25m' or '50m'），可选
+    - distance_expr: 距离表达式，格式为 [("字段名", "运算符", 值), ...]，可选
+        支持的运算符：=, <, <=, >, >=
+        示例：[(">=", 1500), ("=", 200)]
+    - page_size: 每页记录数，默认20，最大50
+    - page_token: 分页令牌，首次查询不传，后续分页时传入返回的 next_page_token
+    
+    Return:
+    - records: 记录列表
+    - has_more: 是否有更多数据
+    - next_page_token: 下一页令牌（仅在 has_more=true 时存在）
+
+    注意：如需查询记录的详细信息（含有记录编号），请使用 get_swim_records
+    """
+    response = CoachingResponse(success=True, data=None, message="查询成功")
+    
+    # 每页大小限制
+    if page_size > 50:
+        page_size = 50
+    elif page_size < 1:
+        page_size = 20
+    
+    # 构建查询参数（用于 token 验证）
+    query_params = {
+        "strokes": strokes,
+        "pool_length": pool_length,
+        "distance_expr": distance_expr,   
+    }
+    
+    # 解析分页 token
+    offset = 0
+    if page_token:
+        is_valid, extracted_offset, _ = validate_and_extract_page_token(
+            page_token, query_params
+        )
+        if not is_valid:
+            response.success = False
+            response.message = "分页令牌无效或已过期，请重新查询"
+            return response
+        offset = extracted_offset
+
+    db_manager = ctx.lifespan_context.db
+    with db_manager.read_session() as session:
+        service = CoachingService(session)
+        try:
+            records, has_more, next_offset = service.get_personal_baseline_metrics(
+                strokes=strokes,
+                pool_length=pool_length,
+                distance_expr=distance_expr,
+                limit=page_size,
+                offset=offset
+            )
+            
+            result = {
+                "records": records,
+                "has_more": has_more
+            }
+            
+            if has_more:
+                result["next_page_token"] = create_page_token(
+                    query_params,
+                    next_offset,
                     page_size
                 )
             

@@ -193,7 +193,7 @@ def get_trend_with_confidence(
 # 基础计算函数 (单一值输入)
 # ============================================================================
 
-def get_avg_pace_per_100m(total_moving_sec: float, total_distance_m: float) -> Optional[float]:
+def get_avg_pace_per_100m(total_moving_sec: float, total_distance_m: int) -> Optional[float]:
     """
     计算平均每百米配速（秒/100米）
     使用汇总重算法：总移动时间 / (总距离 / 100)
@@ -213,7 +213,7 @@ def get_avg_stroke_rate(total_strokes: int, total_moving_sec: float) -> Optional
     return round((total_strokes / total_moving_sec) * 60)
 
 
-def get_avg_stroke_distance_cm(total_distance_m: float, total_strokes: int) -> Optional[int]:
+def get_avg_stroke_distance_cm(total_distance_m: int, total_strokes: int) -> Optional[int]:
     """
     计算平均划距（厘米）
     总距离(米) / 总划次 * 100
@@ -223,24 +223,10 @@ def get_avg_stroke_distance_cm(total_distance_m: float, total_strokes: int) -> O
     return round(total_distance_m / total_strokes * 100)
 
 
-def get_swolf_approximate(
-    total_moving_sec: float,
-    total_distance_m: float,
-    total_strokes: int
-) -> Optional[int]:
-    """
-    【近似值】使用总量推算的 SWOLF，仅当手表未提供单次 avg_swolf 时作为参考。
-    标准 SWOLF 必须在单趟层面计算后加权平均，此公式算出的值通常会偏高。
-    """
-    if total_moving_sec <= 0 or total_distance_m <= 0 or total_strokes <= 0:
-        return None
-    return round((total_moving_sec / total_distance_m) * total_strokes)
-
-
 def get_weighted_avg_heart_rate(
-    heart_rates: List[float],
+    heart_rates: List[int],
     durations_sec: List[float]
-) -> Optional[float]:
+) -> Optional[int]:
     """
     计算时间加权平均心率 (bpm)
     公式：Σ(心率_i × 时间_i) / Σ(时间_i)
@@ -255,7 +241,7 @@ def get_weighted_avg_heart_rate(
     if total_time <= 0:
         return None
     weighted_sum = sum(hr * t for hr, t in zip(heart_rates, durations_sec))
-    return round(weighted_sum / total_time, 2)
+    return round(weighted_sum / total_time)
 
 
 # ============================================================================
@@ -295,7 +281,7 @@ def compute_avg_pace_from_records(
     """
     从记录集合中计算平均配速（秒/100m），使用总移动时间/总距离。
     """
-    total_distance = float(_extract_column(data, distance_col).sum())
+    total_distance = int(_extract_column(data, distance_col).sum())
     total_moving = float(_extract_column(data, time_col).sum())
     return get_avg_pace_per_100m(total_moving, total_distance)
 
@@ -323,7 +309,7 @@ def compute_avg_stroke_distance_from_records(
     从记录集合中计算平均划距（厘米），使用总距离和总划次。
     注意：此函数假设 stroke_count_col 直接为每段总划次，而不是划频。
     """
-    total_distance = float(_extract_column(data, distance_col).sum())
+    total_distance = int(_extract_column(data, distance_col).sum())
     total_strokes = int(_extract_column(data, stroke_count_col).sum())
     return get_avg_stroke_distance_cm(total_distance, total_strokes)
 
@@ -331,20 +317,25 @@ def compute_avg_stroke_distance_from_records(
 def compute_avg_swolf_from_records(
     data: Union[pd.DataFrame, List[dict]],
     swolf_col: str = "swolf_raw",
-    time_col: str = "moving_time_seconds"
+    weighted_col: str = "distance_meters"
 ) -> Optional[int]:
     """
-    从记录集合中计算平均 SWOLF（基于手表提供的单次 avg_swolf 做时间加权）。
+    从记录集合中计算平均 SWOLF（基于手表提供的单次 swolf 做距离/时间加权）。
     这是推荐的标准做法。
+    注意：此函数假设 swolf_col 为 SWOLF 值，而不是 SWOLF_raw 值。
+    Args:
+        data: 数据源，可以是 DataFrame 或字典列表
+        swolf_col: SWOLF 列名
+        weighted_col: 用于权重的列名
     """
     swolf_series = _extract_column(data, swolf_col)
-    time_series = _extract_column(data, time_col)
+    weighted_series = _extract_column(data, weighted_col)
     mask = swolf_series.notna() & (swolf_series > 0)
     if mask.sum() == 0:
         return None
-    weighted_sum = float((swolf_series[mask] * time_series[mask]).sum())
-    total_time = float(time_series[mask].sum())
-    return round(weighted_sum / total_time) if total_time > 0 else None
+    weighted_sum = int((swolf_series[mask] * weighted_series[mask]).sum())
+    total_weighted = int(weighted_series[mask].sum())
+    return round(weighted_sum / total_weighted) if total_weighted > 0 else None
 
 
 def compute_best_swolf_from_records(

@@ -96,13 +96,11 @@ async def record_swim_session(
         llm_batch_size=ctx.lifespan_context.config.llm_batch_size
     )
 
-    try:
-        response.data = elt_service.upload_raw_sessions(swim_sessions, chunk_size=1000)
-    except ValueError as e:
-        response.success = False
-        response.message = "登记失败！" + str(e)
-    except Exception:
-        response.success = False
+    elt_result = elt_service.upload_raw_sessions(swim_sessions, chunk_size=1000)
+    response.success = elt_result.success
+    if not elt_result.success:
         response.message = "登记失败！系统错误"
+    else:
+        response.message = "登记成功！" + elt_result.message
     
     return response

@@ -3,7 +3,7 @@
 
 set -e
 
-echo "🏊 Swimming Analysis MCP - Processing Raw Sessions"
+echo "🏊 Swimming Analysis MCP - Processing Raw Sessions and Calculating PB"
 echo ""
 
 # 为crontab设置环境变量
@@ -33,6 +33,18 @@ TIMESTAMP=$(date '+%Y-%m-%d %H:%M:%S')
 if [ $EXIT_CODE -eq 0 ]; then
     echo ""
     echo "✅ 数据处理完成于 $TIMESTAMP"
+    echo ""
+    echo "开始处理个人基准指标数据计算"
+    "$VENV_PYTHON" calculate_personal_baseline.py -c
+    CAL_EXIT_CODE=$?
+    TIMESTAMP=$(date '+%Y-%m-%d %H:%M:%S')
+    if [ $CAL_EXIT_CODE -eq 0 ]; then
+        echo ""
+        echo "✅ 个人基准指标数据计算完成于 $TIMESTAMP"
+    else
+        echo ""
+        echo "❌ 个人基准指标数据计算失败于 $TIMESTAMP (退出码: $CAL_EXIT_CODE)"
+    fi
 else
     echo ""
     echo "❌ 数据处理失败于 $TIMESTAMP (退出码: $EXIT_CODE)"
