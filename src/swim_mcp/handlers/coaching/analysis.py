@@ -8,7 +8,7 @@ from fastmcp.tools import tool
 from swim_mcp.services.coaching_service import CoachingService
 from swim_mcp.utils.elt import to_datetime
 from datetime import timedelta
-from typing import List, Tuple, Optional, Any, Literal
+from typing import List, Tuple, Any, Literal
 from swim_mcp.utils.pagination import create_page_token, validate_and_extract_page_token
 from . import CoachingResponse
 
@@ -162,7 +162,7 @@ async def get_swim_records(
     start_date: str,
     end_date: str,
     strokes: list[str] = None,
-    filter_expr: Optional[List[Tuple[str, str, Any]]] = None,
+    filter_expr: List[Tuple[str, str, Any]] = None,
     page_size: int = 20,
     page_token: str = None
 ) -> CoachingResponse:
@@ -178,7 +178,7 @@ async def get_swim_records(
     - start_date: 开始日期 YYYY-MM-DD
     - end_date: 结束日期 YYYY-MM-DD
     - strokes: 泳姿列表（自由泳/蛙泳/仰泳/蝶泳/混合泳），可选
-    - filter_expr: 额外过滤条件，格式为 [("字段名", "运算符", 值), ...]，可选
+    - filter_expr: 额外过滤条件列表，格式为 [("字段名", "运算符", 值), ...]，可选
         支持的字段名：distance, training_type, training_plan, pool_length（'25m' or '50m'）
         支持的运算符：=, <, <=, >, >=
         示例：[("distance", ">=", 1500), ("training_type", "=", "自由泳技术")]
@@ -349,7 +349,7 @@ async def get_swim_best_records(
     ctx: Context,
     strokes: list[str] = None,
     pool_length: str = None,
-    distance_expr: Optional[List[Tuple[str, Any]]] = None,
+    distance_expr: Tuple[str, Any] = None,
     page_size: int = 20,
     page_token: str = None
 ) -> CoachingResponse:
@@ -359,9 +359,9 @@ async def get_swim_best_records(
     Arg:
     - strokes: 泳姿列表（自由泳/蛙泳/仰泳/蝶泳/混合泳），可选
     - pool_length: 泳池长度（'25m' or '50m'），可选
-    - distance_expr: 距离表达式，格式为 [("字段名", "运算符", 值), ...]，可选
+    - distance_expr: 距离表达式，格式为 ("运算符", 值)，可选
         支持的运算符：=, <, <=, >, >=
-        示例：[(">=", 1500), ("=", 200)]
+        示例：(">=", 1500) or ("=", 200)
     - page_size: 每页记录数，默认20，最大50
     - page_token: 分页令牌，首次查询不传，后续分页时传入返回的 next_page_token
     
@@ -426,6 +426,12 @@ async def get_swim_best_records(
             response.data = result
             
         except ValueError as e:
+            response.success = False
+            response.message = "查询失败！" + str(e)
+        except TypeError as e:
+            response.success = False
+            response.message = "查询失败！" + str(e)
+        except KeyError as e:
             response.success = False
             response.message = "查询失败！" + str(e)
         except Exception:

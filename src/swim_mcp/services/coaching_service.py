@@ -930,11 +930,20 @@ class CoachingService:
             self,
             strokes: list[str],
             pool_length: str = None,
-            distance_expr: Optional[Tuple[str, Any]] = None,
+            distance_expr: Tuple[str, Any] = None,
             limit: int=20,
             offset: int = 0) -> tuple[list[dict], bool, int]:
         """
         获取个人基线数据列表
+
+        参数说明：
+        - strokes: list 泳姿列表
+        - pool_length: str 泳池长度
+        - distance_expr: tuple 距离表达式，格式为 ("运算符", 值)，可选
+            支持的运算符：=, <, <=, >, >=
+            示例：(">=", 1500) or ("=", 200)
+        - limit: int 每页返回记录数
+        - offset: int 查询记录的偏移量
         """
         conditions = []
         # 分页
