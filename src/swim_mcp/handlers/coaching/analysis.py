@@ -74,6 +74,9 @@ async def query_swimming_performance(
         except ValueError as e:
             response.success = False
             response.message = "查询失败！" + str(e)
+        except KeyError as e:
+            response.success = False
+            response.message = "查询失败！缺失键" + str(e)
         except Exception as e:
             response.success = False
             response.message = "查询失败！系统错误"
@@ -143,6 +146,9 @@ async def query_swimming_summary(
         except ValueError as e:
             response.success = False
             response.message = "查询失败！" + str(e)
+        except KeyError as e:
+            response.success = False
+            response.message = "查询失败！缺失键" + str(e)
         except Exception:
             response.success = False
             response.message = "查询失败！"
@@ -242,6 +248,9 @@ async def get_swim_records(
             response.data = result
             
         except ValueError as e:
+            response.success = False
+            response.message = "查询失败！" + str(e)
+        except TypeError as e:
             response.success = False
             response.message = "查询失败！" + str(e)
         except Exception as e:

@@ -628,6 +628,7 @@ class CoachingService:
             FactSwimTraining.calories_burned,
             FactSwimTraining.pool_length,
             DimDate.full_date,
+            DimDate.week_of_year,
             DimSwimStyles.style_name,
             DimSwimCombinations.combination_name.label("medley_style_name"),
             DimSwimCombinations.description.label("medley_style_description"),

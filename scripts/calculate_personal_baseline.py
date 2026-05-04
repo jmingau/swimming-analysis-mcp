@@ -8,12 +8,11 @@ from swim_mcp.services.agg_service import PersonalBaselineAggService
 from swim_mcp.utils.logger import setup_logger
 from swim_mcp.db import get_db_manager
 from dotenv import load_dotenv
-from datetime import datetime
+from datetime import datetime, timedelta
 from enums import Environment
 from swim_mcp.utils.cache import JsonFileCache
 from pathlib import Path
 import click, os
-import pandas as pd
 
 load_dotenv()
 logger = setup_logger(__name__)
@@ -64,14 +63,14 @@ def main(start, end, record_ids, batch_size, env, cron):
             if start_date:
                 # 如果非首次定时处理，即直接使用原开始时间
                 # 非首次定时任务，还需要与ELT处理数据的定时任务结果作对比，以决定是否有数据处理
-                start = pd.to_datetime(start_date).date()
-                end = end or datetime.now().date()
+                start = datetime.strptime(start_date, "%Y-%m-%d").date()
+                end = end.date() if end else datetime.now().date()
                 if start > end:
                     raise click.UsageError(f"输入的结束日期小于定时任务的下次计算开始日期！{start} > {end}")
                 next_processing_date = process_raw_cache.get("next_processing_date")
                 if not next_processing_date:
                     raise click.UsageError("没有检测到ELT 处理数据定时任务结果！")
-                next_processing_date = pd.to_datetime(next_processing_date).date()
+                next_processing_date = datetime.strptime(next_processing_date, "%Y-%m-%d").date()
                 if next_processing_date <= start:
                     logger.info(f"下次计算开始日期{start_date}要晚于或是ELT处理数据的下次日期{next_processing_date}！不需要再处理")
                     exit(0)
@@ -90,8 +89,8 @@ def main(start, end, record_ids, batch_size, env, cron):
                 raise click.UsageError("请指定开始或者结束日期！")
             if start and end and start > end:
                 raise click.UsageError(f"开始日期不能大于结束日期！{start} > {end}")
-            _func_params.append(start or None)
-            _func_params.append(end or datetime.now().date())
+            _func_params.append(start.date() if start else None)
+            _func_params.append(end.date() if end else datetime.now().date())
         _func_params.append(batch_size)
 
     config_path = os.getenv("DB_CONFIG_FILE")
@@ -112,17 +111,17 @@ def main(start, end, record_ids, batch_size, env, cron):
     if result.success:
         logger.info(result.message)
         if cron and _func_name == "period":
-            last_record_date = latest_swim_record_date #取ELT处理后的泳记录日期
-            if last_record_date: 
+            if latest_swim_record_date:
+                last_record_date = datetime.strptime(latest_swim_record_date,"%Y-%m-%d %H:%M:%S") #取ELT处理后的泳记录日期
                 cache.set("last_calculated_date", start_date) # 上次计算开始日期(=上次的next_calculating_date)
-                cache.set("latest_swim_record_date", last_record_date)  # 最新泳记录日期
+                cache.set("latest_swim_record_date", latest_swim_record_date)  # 最新泳记录日期
                 cache.set("next_calculating_date",
-                          (pd.to_datetime(last_record_date) + pd.Timedelta(days=1)).strftime("%Y-%m-%d"))  # 下次计算开始日期
+                          (last_record_date + timedelta(days=1)).strftime("%Y-%m-%d"))  # 下次计算开始日期
             else:
                 if is_first_cron_run:
                     cache.set("last_calculated_date", start_date) # 上次计算开始日期(=上次的next_calculating_date)
-                    cache.set("latest_swim_record_date", last_record_date)  # 最新泳记录日期
-                    cache.set("next_calculating_date", (end + pd.Timedelta(days=1)).strftime("%Y-%m-%d"))  # 下次计算开始日期
+                    cache.set("latest_swim_record_date", latest_swim_record_date)  # 最新泳记录日期
+                    cache.set("next_calculating_date", (end + timedelta(days=1)).strftime("%Y-%m-%d"))  # 下次计算开始日期
             cache.set("calculated_datetime", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))  #处理时间
             cache.flush()
     else:
