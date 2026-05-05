@@ -81,8 +81,8 @@ def main(start, end, record_ids, batch_size, env, cron):
                 # 首次定时处理，需要检查日期参数
                 if start and end and start > end:
                     raise click.UsageError(f"开始日期不能大于结束日期！{start} > {end}")
-                _func_params.append(start or None)
-                _func_params.append(end or datetime.now().date())
+                _func_params.append(start.date() if start else None)
+                _func_params.append(end.date() if end else datetime.now().date())
         else:
             logger.info("Running in manual mode")
             if start is None and end is None:

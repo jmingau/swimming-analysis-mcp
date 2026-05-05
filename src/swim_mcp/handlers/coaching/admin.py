@@ -411,8 +411,8 @@ async def get_training_plans(
     Args:
         names: 训练计划名称列表, 精确匹配，优先级高于 keyword
         status: 计划状态（进行中、暂停、结束）
-        start_at: 计划开始日期（>=）
-        end_at: 计划结束日期（<=）
+        start_at: 查询计划开始日期 >= 此日期（YYYY-MM-DD）
+        end_at: 查询计划开始日期 <= 此日期（YYYY-MM-DD）
         keyword: 训练计划名称关键字（模糊匹配，当 names 为空时生效）
     """
     response = CoachingResponse(success=True, data=None, message="操作成功")
@@ -439,10 +439,9 @@ async def get_training_plans(
     # 4. 开始日期过滤
     if start_date:
         filters.append(("start_date", ">=", start_date))
-
-    # 5. 结束日期过滤
     if end_date:
-        filters.append(("end_date", "<=", end_date))
+        filters.append(("start_date", "<=", end_date))
+
     try:
         dim_service = get_dim_service(db_manager, dimension_table)
         response.data = dim_service.read(filters)
