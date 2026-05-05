@@ -55,10 +55,13 @@ def main(start, end, record_ids, batch_size, env, cron):
             cache_path = Path(os.getenv("TEMP_DIR"))
             process_raw_cache = JsonFileCache(cache_path / "process_raw_sessions.json")
             latest_swim_record_date = process_raw_cache.get("latest_swim_record_date")
+            if not latest_swim_record_date:
+                raise click.UsageError("没有检测到ELT 处理数据定时任务结果！")
             cache = JsonFileCache(cache_path / "calculate_personal_baseline.json")
             start_date = cache.get("next_calculating_date")
             if start_date is None and start is None and end is None:
                 raise click.UsageError("首次定时处理数据，请首先使用手动模式，并指定开始/结束日期参数")
+            _last_record_date = datetime.strptime(latest_swim_record_date,"%Y-%m-%d %H:%M:%S")
             is_first_cron_run = start_date is None
             if start_date:
                 # 如果非首次定时处理，即直接使用原开始时间
@@ -67,10 +70,8 @@ def main(start, end, record_ids, batch_size, env, cron):
                 end = end.date() if end else datetime.now().date()
                 if start > end:
                     raise click.UsageError(f"输入的结束日期小于定时任务的下次计算开始日期！{start} > {end}")
-                next_processing_date = process_raw_cache.get("next_processing_date")
-                if not next_processing_date:
-                    raise click.UsageError("没有检测到ELT 处理数据定时任务结果！")
-                next_processing_date = datetime.strptime(next_processing_date, "%Y-%m-%d").date()
+                next_processing_date = datetime.strptime(process_raw_cache.get("next_processing_date"),
+                                                          "%Y-%m-%d").date()
                 if next_processing_date <= start:
                     logger.info(f"下次计算开始日期{start_date}要晚于或是ELT处理数据的下次日期{next_processing_date}！不需要再处理")
                     exit(0)
@@ -82,7 +83,13 @@ def main(start, end, record_ids, batch_size, env, cron):
                 if start and end and start > end:
                     raise click.UsageError(f"开始日期不能大于结束日期！{start} > {end}")
                 _func_params.append(start.date() if start else None)
-                _func_params.append(end.date() if end else datetime.now().date())
+                if end is None:
+                    end = _last_record_date.date()
+                else:
+                    if end > _last_record_date.date():
+                        raise click.UsageError(f"输入的结束日期不能大于数据库中最新泳记录日期！{end} > {_last_record_date.date()}")
+                    end = end.date()
+                _func_params.append(end)
         else:
             logger.info("Running in manual mode")
             if start is None and end is None:
@@ -111,17 +118,14 @@ def main(start, end, record_ids, batch_size, env, cron):
     if result.success:
         logger.info(result.message)
         if cron and _func_name == "period":
-            if latest_swim_record_date:
-                last_record_date = datetime.strptime(latest_swim_record_date,"%Y-%m-%d %H:%M:%S") #取ELT处理后的泳记录日期
-                cache.set("last_calculated_date", start_date) # 上次计算开始日期(=上次的next_calculating_date)
-                cache.set("latest_swim_record_date", latest_swim_record_date)  # 最新泳记录日期
-                cache.set("next_calculating_date",
-                          (last_record_date + timedelta(days=1)).strftime("%Y-%m-%d"))  # 下次计算开始日期
+            if is_first_cron_run:
+                cache.set("next_calculating_date", (end + timedelta(days=1)).strftime("%Y-%m-%d"))  # 下次计算开始日期
             else:
-                if is_first_cron_run:
-                    cache.set("last_calculated_date", start_date) # 上次计算开始日期(=上次的next_calculating_date)
-                    cache.set("latest_swim_record_date", latest_swim_record_date)  # 最新泳记录日期
-                    cache.set("next_calculating_date", (end + timedelta(days=1)).strftime("%Y-%m-%d"))  # 下次计算开始日期
+                cache.set("next_calculating_date",
+                          (_last_record_date + timedelta(days=1)).strftime("%Y-%m-%d"))  # 下次计算开始日期
+                    
+            cache.set("last_calculated_date", start_date) # 上次计算开始日期(=上次的next_calculating_date)
+            cache.set("latest_swim_record_date", latest_swim_record_date)  # 最新泳记录日期
             cache.set("calculated_datetime", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))  #处理时间
             cache.flush()
     else:
