@@ -14,8 +14,8 @@ SwimRecord (单个游泳记录)
 ├── 距离与时间
 │   ├── distance_meters: int                # 距离（米），0 表示纯计时训练（如垂直打腿）
 │   ├── duration_seconds: float             # 总运动时长（秒，含休息）
-│   ├── moving_time_seconds: float          # 移动时间（秒，不含休息）
-│   └── rest_time_seconds: float            # 休息时间（秒）
+│   ├── moving_time_seconds: float          # 移动时间（秒，不含休息），当 distance_meters=0 时，moving_time_seconds 指有效训练累计时间（如垂直打腿的累计打腿时间），rest_time_seconds 指组间休息时间。
+│   └── rest_time_seconds: float            # 休息时间（秒）。当 distance_meters=0 时，含义参见 moving_time_seconds 注释。
 │
 ├── 配速与划水效率
 │   ├── avg_pace_seconds_per_100m: float    # 平均配速（秒/100m）⚠️ 距离为 0 时为 0.0

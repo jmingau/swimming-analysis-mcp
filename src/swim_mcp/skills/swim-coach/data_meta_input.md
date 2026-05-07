@@ -18,7 +18,7 @@ SwimSession (单次游泳记录输入)
 ├── 距离与时间
 │   ├── distance: int                      # 距离（米）。打腿等计时训练填 0
 │   ├── duration: str                      # 运动时长，格式：mm'ss[.ss]，如 "45'30" 或 "7'56.0"
-│   ├── moving_time: str                   # 移动时间，格式同 duration
+│   ├── moving_time: str                   # 移动时间，格式同 duration，当 distance=0 时，moving_time 指有效训练累计时间（如垂直打腿的累计打腿时间），rest_time 指组间休息时间。原地间歇训练（如垂直打腿）：moving_time = 组数 × 每组训练时间；rest_time = duration - moving_time
 │   ├── rest_time: str                     # 休息时间，格式同 duration，可为空
 │   └── average_pace: str                  # 平均配速（/100m），格式：mm'ss，如 "2'05"
 │
