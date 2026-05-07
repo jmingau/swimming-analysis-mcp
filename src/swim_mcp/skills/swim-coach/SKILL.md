@@ -1,6 +1,6 @@
 ---
 name: swim-coach
-version: 1.0.0
+version: 1.1.0
 mcp_server: swimming-analysis-mcp
 description: 私人游泳教练技能 — 基于真实训练数据，提供个性化游泳分析与建议。适用于游泳记录查询、表现分析、训练计划管理、数据可视化等场景。
 ---
@@ -56,7 +56,7 @@ description: 私人游泳教练技能 — 基于真实训练数据，提供个�
 
 ---
 
-## 数据解析说明 Data Parsing
+## 工具调用说明 Tool Call Notes
 
 ### filter_expr 格式（用于 get_swim_records）
 ```
@@ -80,43 +80,6 @@ description: 私人游泳教练技能 — 基于真实训练数据，提供个�
 `get_training_types` / `get_training_plans` / `get_swim_medley_styles` 均支持：
 - `names`: 精确名称列表（优先级高）
 - `keyword`: 模糊关键字，如 `keyword="自由"` 匹配所有含"自由"的名称
-
----
-
-## 多步查询示例 Multi-Step Examples
-
-### 示例 1：查看某次训练的分段详情
-```
-Step 1: get_swim_records(start_date, end_date) → 获取 record_number（记录编号）
-Step 2: get_swim_records_segments(record_numbers=[record_number]) → 获取分段详情
-```
-
-### 示例 2：分析某泳姿近期最佳成绩趋势
-```
-Step 1: get_swim_best_records(strokes=["自由泳"], pool_length="50m", distance_expr=("=", 1500))
-Step 2: 对返回数据按日期排序，分析配速变化趋势
-```
-
-### 示例 3：训练计划完成情况
-```
-Step 1: get_training_plans(keyword="计划名称关键字") → 确认计划名称和日期范围
-Step 2: query_swimming_performance(performance_type="training_plan", name="计划名称")
-```
-
-### 示例 4：录入新训练记录
-```
-Step 1: 向用户确认所有字段数据
-Step 2: 如涉及新训练类型/计划，先调用 get_training_types/get_training_plans 确认是否已存在
-Step 3: 用户确认后执行 record_swim_session
-```
-
-### 示例 5：查看个人最佳成绩的分段详情
-```
-Step 1: get_swim_best_records(strokes=["自由泳"], pool_length="50m", distance_expr=("=", 1500))
-        → 获取 best_time_session_id 或 best_moving_time_session_id
-Step 2: get_swim_records_segments(record_numbers=[best_time_session_id])
-        → 查看 PB 那次训练的逐圈配速、心率、划频分布
-```
 
 ---
 
@@ -174,5 +137,10 @@ pie
 
 ## 参考信息 References
 
-- [Data Meta](./data_meta.md) — 各工具返回数据结构、字段单位、解析说明
-- [Mermaid XYChart 语法](https://docs.mermaidchart.com/mermaid-oss/syntax/xyChart.html)
+| 文件 | 内容 | 何时加载 |
+|------|------|----------|
+| [data_meta_performance.md] | `query_swimming_performance` 返回结构（泳姿/训练类型/计划表现） | 表现分析查询时 |
+| [data_meta_summary.md] | `query_swimming_summary` 返回结构（周/月汇总） | 周月汇总查询时 |
+| [data_meta_records.md] | `get_swim_records` / `get_swim_records_segments` / `get_swim_best_records` 返回结构 | 明细/分段/最佳记录查询时 |
+| [data_meta_input.md] | `record_swim_session` 输入字段、字段映射、操作流程 | 录入操作时 |
+| [examples.md] | 多步骤查询示例（下钻分析、录入流程等） | 遇到复杂多步场景时 |
