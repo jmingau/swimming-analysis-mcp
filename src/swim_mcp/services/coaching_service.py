@@ -724,8 +724,8 @@ class CoachingService:
             ]
         }
         excludes = {
-            "weekly_summary": ["week_id","updated_at"],
-            "monthly_summary": ["month_id","updated_at"]
+            "weekly_summary": ["week_id"],
+            "monthly_summary": ["month_id"]
         }
         model_class = SUMMARY_TYPE_MAP[summary_type]
         stmt = select(model_class).where(*conditions[summary_type])
@@ -903,11 +903,22 @@ class CoachingService:
         Returns:
           tuple[list[dict], bool]: (记录列表, 是否有更多数据)
         """
-        stmt = select(FactSwimSegment).where(
+        stmt = select(
+            FactSwimSegment.training_record_id.label("record_number"),
+            FactSwimSegment.segment_number,
+            FactSwimSegment.segment_type,
+            FactSwimSegment.segment_distance_meters.label("segment_distance"),
+            FactSwimSegment.segment_duration_seconds.label("segment_duration"),
+            FactSwimSegment.segment_stroke.label("segment_stroke"),
+            FactSwimSegment.segment_swolf,
+            FactSwimSegment.segment_stroke_rate,
+            FactSwimSegment.segment_pace_seconds_per_100m.label("segment_pace"),
+            FactSwimSegment.segment_avg_heart_rate.label("segment_heart_rate"),
+            FactSwimSegment.segment_max_heart_rate.label("segment_max_heart_rate")
+        ).where(
             FactSwimSegment.training_record_id.in_(record_ids)
         ).order_by(
-            FactSwimSegment.training_record_id.asc(),
-            FactSwimSegment.segment_number.asc()
+            FactSwimSegment.segment_id.asc()
         )
 
         # 分页
@@ -918,8 +929,8 @@ class CoachingService:
             stmt = stmt.limit(limit + 1)
 
         records = []
-        for row in self._reader.scalars(stmt):
-            records.append(row.to_dict(exclude=["segment_id", "created_at"]))
+        for row in self._reader.execute(stmt).mappings():
+            records.append({k: (v.value if isinstance(v, Enum) else v) for k,v in row.items()})
         
         # 判断是否还有更多数据
         has_more = len(records) > limit
