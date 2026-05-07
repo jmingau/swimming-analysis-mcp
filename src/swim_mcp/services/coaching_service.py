@@ -767,6 +767,96 @@ class CoachingService:
         if filter_expr:
             conditions += self._get_extra_filter(filter_expr)
         
+        stmt = self._fetch_swim_records_query(conditions, [DimDate.full_date.asc()])
+        
+        # 分页
+        if offset:
+            stmt = stmt.offset(offset)
+        if limit:
+            # 多查一条用于判断是否有更多数据
+            stmt = stmt.limit(limit + 1)
+
+        result = []
+        records = {}
+        record_ids = []
+        for row in self._reader.execute(stmt).mappings():
+            _record_id = row.record_number
+            record_ids.append(_record_id)
+            records[_record_id] = {k: (v.value if isinstance(v, Enum) else v) for k,v in row.items()}
+        
+        if not records:
+            return [], False
+        
+        # 判断是否还有更多数据
+        has_more = len(records) > limit
+        if has_more:
+            # 移除多查的那条
+            for rid in list(records.keys())[limit:]:
+                del records[rid]
+            record_ids = record_ids[:limit]
+        
+        zone_distrubution = self._query_heart_rate_zone_distribution(record_ids)
+        for id, row in records.items():
+            row["heart_rate_zones"] = zone_distrubution.get(id, "")
+            result.append(row)
+        
+        return result, has_more
+    
+    def get_swim_records_by_ids(self, record_ids: list[str]) -> list[dict]:
+        """
+        根据记录编号列表精确查询游泳记录详情
+
+        Args:
+            record_ids: 训练记录编号列表，通常来自分页后的当前页 ID 子集（≤100）
+
+        Returns:
+            list[dict]: 记录列表，结构与 get_swimming_records 返回的单条记录一致
+        """
+        if not record_ids:
+            return []
+
+        CHUNK_SIZE = 100  # 与 page_size 上限一致，单次查询即可
+        all_records = []
+
+        for i in range(0, len(record_ids), CHUNK_SIZE):
+            chunk_ids = record_ids[i:i + CHUNK_SIZE]
+            conditions = [
+                FactSwimTraining.training_record_id.in_(chunk_ids)
+            ]
+            stmt = self._fetch_swim_records_query(
+                conditions,
+                [FactSwimTraining.training_record_id.asc()]
+            )
+
+            rows = self._reader.execute(stmt).mappings()
+            records = {}
+            for row in rows:
+                record_id = row["record_number"]
+                records[record_id] = {
+                    k: (v.value if isinstance(v, Enum) else v) for k, v in row.items()
+                }
+
+            # 获取心率区间分布
+            if records:
+                zone_distribution = self._query_heart_rate_zone_distribution(list(records.keys()))
+                for rid, rec in records.items():
+                    rec["heart_rate_zones"] = zone_distribution.get(rid, "")
+
+            all_records.extend(records.values())
+
+        return all_records
+        
+    def _fetch_swim_records_query(self, conditions: list, order_bys: list) -> select:
+        """
+        获取游泳原始记录查询语句
+
+        Args:
+            conditions: 查询条件列表
+            order_bys: 排序字段列表
+
+        Returns:
+            select: 查询语句
+        """
         stmt = select(
             DimDate.full_date.label("record_date"),
             FactSwimTraining.training_record_id.label("record_number"),
@@ -813,41 +903,9 @@ class CoachingService:
         ).where(
             *conditions
         ).order_by(
-            DimDate.full_date.asc()
+            *order_bys
         )
-        
-        # 分页
-        if offset:
-            stmt = stmt.offset(offset)
-        if limit:
-            # 多查一条用于判断是否有更多数据
-            stmt = stmt.limit(limit + 1)
-
-        result = []
-        records = {}
-        record_ids = []
-        for row in self._reader.execute(stmt).mappings():
-            _record_id = row.record_number
-            record_ids.append(_record_id)
-            records[_record_id] = {k: (v.value if isinstance(v, Enum) else v) for k,v in row.items()}
-        
-        if not records:
-            return [], False
-        
-        # 判断是否还有更多数据
-        has_more = len(records) > limit
-        if has_more:
-            # 移除多查的那条
-            for rid in list(records.keys())[limit:]:
-                del records[rid]
-            record_ids = record_ids[:limit]
-        
-        zone_distrubution = self._query_heart_rate_zone_distribution(record_ids)
-        for id, row in records.items():
-            row["heart_rate_zones"] = zone_distrubution.get(id, "")
-            result.append(row)
-        
-        return result, has_more
+        return stmt
     
     def _get_extra_filter(self, filter_expr: List[Tuple[str, str, Any]]) -> list:
         """
@@ -903,6 +961,8 @@ class CoachingService:
         Returns:
           tuple[list[dict], bool]: (记录列表, 是否有更多数据)
         """
+        # 去重，排序
+        sorted_ids = sorted(set(record_ids))
         stmt = select(
             FactSwimSegment.training_record_id.label("record_number"),
             FactSwimSegment.segment_number,
@@ -916,7 +976,7 @@ class CoachingService:
             FactSwimSegment.segment_avg_heart_rate.label("segment_heart_rate"),
             FactSwimSegment.segment_max_heart_rate.label("segment_max_heart_rate")
         ).where(
-            FactSwimSegment.training_record_id.in_(record_ids)
+            FactSwimSegment.training_record_id.in_(sorted_ids)
         ).order_by(
             FactSwimSegment.segment_id.asc()
         )

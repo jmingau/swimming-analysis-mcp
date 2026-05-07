@@ -1,6 +1,6 @@
 ---
 name: swim-coach
-version: 1.1.0
+version: 1.2.0
 mcp_server: swimming-analysis-mcp
 description: 私人游泳教练技能 — 基于真实训练数据，提供个性化游泳分析与建议。适用于游泳记录查询、表现分析、训练计划管理、数据可视化等场景。
 ---
@@ -33,7 +33,8 @@ description: 私人游泳教练技能 — 基于真实训练数据，提供个�
 | 训练类型表现 | `query_swimming_performance` | `performance_type="training_type"`, `name`, `start_date`, `end_date`（必填） |
 | 训练计划表现 | `query_swimming_performance` | `performance_type="training_plan"`, `name`（日期可选） |
 | 周/月汇总 | `query_swimming_summary` | `summary_type="weekly_summary"\|"monthly_summary"`, `start_date`, `end_date?` |
-| 明细记录（可过滤） | `get_swim_records` | `start_date`, `end_date`, `strokes?`, `filter_expr?`, 支持分页 |
+| 明细记录（时间/条件） | `get_swim_records` | `start_date`, `end_date`, `strokes?`, `filter_expr?`, 支持分页 |
+| 明细记录（精确编号） | `get_swim_records_by_ids` | `record_numbers`（列表，≤1000），支持分页 |
 | 最佳记录（仅持续游） | `get_swim_best_records` | `strokes?`, `pool_length?`, `distance_expr?`, 支持分页 |
 | 训练分段详情 | `get_swim_records_segments` | `record_numbers`（需先从 `get_swim_records` 获取编号） |
 | 混合泳组合 | `get_swim_medley_styles` | `names?`（精确）或 `keyword?`（模糊） |

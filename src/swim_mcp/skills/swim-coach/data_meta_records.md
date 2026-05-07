@@ -1,6 +1,6 @@
 # Data Meta — Records Queries
 
-`get_swim_records`、`get_swim_records_segments`、`get_swim_best_records` 工具的返回数据结构说明。
+`get_swim_records`、`get_swim_records_by_ids`、`get_swim_records_segments`、`get_swim_best_records` 工具的返回数据结构说明。
 
 ---
 
@@ -83,6 +83,43 @@ SwimRecord (单个游泳记录)
 2. `moving_time_seconds` 与 `duration_seconds` 的差值即休息时间，可评估训练间歇结构。
 3. `personal_feeling` 结合客观数据可发现"感觉差但数据好"或"感觉好但数据差"的不匹配。
 4. `record_number` 可直接用于 `get_swim_records_segments` 查询该次训练的分段详情。
+
+---
+
+## get_swim_records_by_ids → SwimRecord
+
+```
+查询参数：
+├── record_numbers: list[str]              # 必填，训练记录编号列表，如 ["20260105165300"]
+├── page_size: int (可选)                  # 每页记录数，默认100，最大100
+└── page_token: str (可选)                 # 分页标记
+```
+
+### 数据解析要点
+
+| 字段 | 单位 | 备注 |
+|------|------|------|
+| `record_number` | - | 14位定长字符 `YYYYMMDDHHmmss`，可直接传入 `get_swim_records_segments` |
+| `distance_meters` | 米 | 0 时配速、划水指标均归零 |
+| `avg_pace_seconds_per_100m` | 秒/100m | 显示时转换为 `mm'ss` 格式 |
+| `swolf_normalized_25m` | - | 50m 池训练时为近似换算值；25m 池时与 `swolf` 相同 |
+| `heart_rate_zones` | 字符串 | 按逗号分割，每段格式 `"区间名:百分比%"` |
+| `PTE` | - | <2.0 轻松，2.0-3.0 中等，3.0-4.0 挑战，>4.0 高强度 |
+| `TSS(s)` | 秒 | 值越大训练负荷越高 |
+
+
+### 返回结构
+
+与 `get_swim_records → SwimRecord` **完全相同**。字段定义、单位、零值规则、分析建议均参见上方 `get_swim_records` 条目。
+
+### 逻辑说明
+- 传入 `record_numbers` 后，忽略所有基于时间、泳姿、训练类型等过滤条件。
+- 支持最多 1000 个编号，超出报错。
+- 分页方式：对编号去重并按时间排序，然后截取当前页需要的子集查询数据库，避免大范围扫描。
+
+### 使用场景
+- 从 `get_swim_best_records` 返回的 `best_time_session_id` / `best_moving_time_session_id` 反查完整记录。
+- 从 `query_swimming_performance`（泳姿表现）的 `best_*_session_id` 字段追溯具体训练。
 
 ---
 

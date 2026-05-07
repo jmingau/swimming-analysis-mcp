@@ -74,10 +74,13 @@ async def query_swimming_performance(
         except ValueError as e:
             response.success = False
             response.message = "查询失败！" + str(e)
+        except TypeError as e:
+            response.success = False
+            response.message = "查询失败！类型错误：" + str(e)
         except KeyError as e:
             response.success = False
-            response.message = "查询失败！缺失键" + str(e)
-        except Exception as e:
+            response.message = "查询失败！键值错误：" + str(e)
+        except Exception:
             response.success = False
             response.message = "查询失败！系统错误"
 
@@ -146,12 +149,15 @@ async def query_swimming_summary(
         except ValueError as e:
             response.success = False
             response.message = "查询失败！" + str(e)
+        except TypeError as e:
+            response.success = False
+            response.message = "查询失败！类型错误：" + str(e)
         except KeyError as e:
             response.success = False
-            response.message = "查询失败！缺失键" + str(e)
+            response.message = "查询失败！键值错误：" + str(e)
         except Exception:
             response.success = False
-            response.message = "查询失败！"
+            response.message = "查询失败！系统错误"
 
     return response
 
@@ -252,10 +258,112 @@ async def get_swim_records(
             response.message = "查询失败！" + str(e)
         except TypeError as e:
             response.success = False
-            response.message = "查询失败！" + str(e)
-        except Exception as e:
+            response.message = "查询失败！类型错误：" + str(e)
+        except KeyError as e:
+            response.success = False
+            response.message = "查询失败！键值错误：" + str(e)
+        except Exception:
             response.success = False
             response.message = "查询失败！系统错误"
+
+    return response
+
+
+@tool
+async def get_swim_records_by_ids(
+    ctx: Context,
+    record_numbers: list[str],
+    page_size: int = 100,
+    page_token: str = None
+) -> CoachingResponse:
+    """
+    根据训练记录编号精确查询游泳记录详情
+
+    适用场景：
+    - 从最佳成绩、表现分析等返回的 session_id 反查完整记录
+    - 批量核对已知记录
+
+    Args:
+        record_numbers: 训练记录编号列表，如 ["20260105165300", "20260112171100"]。上限 1000 个。
+        page_size: 每页记录数，默认100，最大100
+        page_token: 分页令牌，首次查询不传，后续分页时传入返回的 next_page_token
+
+    Returns:
+        CoachingResponse: data 中包含 records, has_more, next_page_token
+    """
+    response = CoachingResponse(success=True, data=None, message="查询成功")
+
+    # 参数校验
+    if not record_numbers:
+        response.success = False
+        response.message = "record_numbers 不能为空"
+        return response
+
+    MAX_IDS = 1000
+    if len(record_numbers) > MAX_IDS:
+        response.success = False
+        response.message = f"单次最多支持查询 {MAX_IDS} 条记录，当前传入 {len(record_numbers)} 条"
+        return response
+
+    page_size = max(1, min(page_size, 100))
+
+    # ID 预处理：去重并排序（按 record_number 即时间顺序）
+    sorted_ids = sorted(set(record_numbers))
+    total_count = len(sorted_ids)
+
+    # 解析分页偏移
+    offset = 0
+    if page_token:
+        query_params = {"record_numbers": record_numbers}  # 用于 token 验证（可选）
+        is_valid, extracted_offset, _ = validate_and_extract_page_token(
+            page_token, query_params
+        )
+        if not is_valid:
+            response.success = False
+            response.message = "分页令牌无效或已过期，请重新查询"
+            return response
+        offset = extracted_offset
+
+    # 截取当前页需要的 ID 子集
+    page_ids = sorted_ids[offset : offset + page_size]
+    if not page_ids:
+        response.data = {"records": [], "has_more": False}
+        return response
+
+    # 查询后端
+    db_manager = ctx.lifespan_context.db
+    with db_manager.read_session() as session:
+        service = CoachingService(session)
+        try:
+            # 后端方法：查询指定 ID 列表的记录详情
+            records = service.get_swim_records_by_ids(page_ids)
+
+            # 判断是否有更多数据
+            has_more = (offset + page_size) < total_count
+            result_data = {
+                "records": records,
+                "has_more": has_more
+            }
+            if has_more:
+                result_data["next_page_token"] = create_page_token(
+                    {"record_numbers": record_numbers},
+                    offset + page_size,
+                    page_size
+                )
+
+            response.data = result_data
+        except ValueError as e:
+            response.success = False
+            response.message = "查询失败！" + str(e)
+        except TypeError as e:
+            response.success = False
+            response.message = "查询失败！类型错误：" + str(e)
+        except KeyError as e:
+            response.success = False
+            response.message = "查询失败！键值错误：" + str(e)
+        except Exception as e:
+            response.success = False
+            response.message = f"查询失败！系统错误"
 
     return response
 
@@ -337,6 +445,12 @@ async def get_swim_records_segments(
         except ValueError as e:
             response.success = False
             response.message = "查询失败！" + str(e)
+        except TypeError as e:
+            response.success = False
+            response.message = "查询失败！类型错误：" + str(e)
+        except KeyError as e:
+            response.success = False
+            response.message = "查询失败！键值错误：" + str(e)
         except Exception:
             response.success = False
             response.message = "查询失败！系统错误"
@@ -430,10 +544,10 @@ async def get_swim_best_records(
             response.message = "查询失败！" + str(e)
         except TypeError as e:
             response.success = False
-            response.message = "查询失败！" + str(e)
+            response.message = "查询失败！类型错误：" + str(e)
         except KeyError as e:
             response.success = False
-            response.message = "查询失败！" + str(e)
+            response.message = "查询失败！键值错误：" + str(e)
         except Exception:
             response.success = False
             response.message = "查询失败！系统错误"

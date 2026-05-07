@@ -11,6 +11,7 @@
 ```
 Step 1: get_swim_records(start_date, end_date)
         → 从返回结果中获取目标训练的 record_number
+        → （若已通过其他方式获得 record_number，可直接用 get_swim_records_by_ids 查看完整记录）
 
 Step 2: get_swim_records_segments(record_numbers=[record_number])
         → 获取该训练的分段详情
@@ -21,6 +22,8 @@ Step 2: get_swim_records_segments(record_numbers=[record_number])
 
 ## 示例 2：查看个人最佳成绩的分段详情
 
+> 若需要完整训练记录而非分段，请先使用 `get_swim_records_by_ids`（见示例 2.1）。
+
 适用场景：用户想了解创造 PB 时的配速分布、心率变化，作为训练参照。
 
 ```
@@ -29,6 +32,20 @@ Step 1: get_swim_best_records(strokes=["自由泳"], pool_length="50m", distance
 
 Step 2: get_swim_records_segments(record_numbers=[best_time_session_id])
         → 查看 PB 那次训练的逐圈配速、心率、划频分布
+```
+
+---
+
+## 示例 2.1：查看最佳成绩的完整训练记录
+
+适用场景：从 PB 或表现分析中拿到 session_id，想看该次训练的完整数据（心率区间、主观感受等）。
+
+```
+Step 1: get_swim_best_records(...) 或 query_swimming_performance(...)
+        → 获取 best_time_session_id 或 best_xxx_session_id
+
+Step 2: get_swim_records_by_ids(record_numbers=[session_id])
+        → 返回完整 SwimRecord，含所有字段（心率区间、主观感受、体能指标等）
 ```
 
 ---
