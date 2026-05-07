@@ -7,10 +7,13 @@ from fastmcp import Context
 from fastmcp.tools import tool
 from swim_mcp.services.coaching_service import CoachingService
 from swim_mcp.utils.elt import to_datetime
+from swim_mcp.utils.logger import setup_logger
 from datetime import timedelta
 from typing import List, Tuple, Any, Literal
 from swim_mcp.utils.pagination import create_page_token, validate_and_extract_page_token
 from . import CoachingResponse
+
+logger = setup_logger(__name__, use_stderr=True)
 
 PerformanceType = Literal["stroke", "training_type", "training_plan"]
 
@@ -52,10 +55,16 @@ async def query_swimming_performance(
     """
     response = CoachingResponse(success=True, data=None, message="查询成功")
 
+    logger.info(
+        "query_swimming_performance: type=%s, name=%s, start=%s, end=%s",
+        performance_type, name, start_date, end_date,
+    )
+
     if performance_type in ("stroke", "training_type"):
         if not start_date or not end_date:
             response.success = False
             response.message = "查询失败！stroke 和 training_type 类型必须指定 start_date 和 end_date"
+            logger.warning("query_swimming_performance: missing date params for %s", performance_type)
             return response
 
     db_manager = ctx.lifespan_context.db
@@ -71,16 +80,23 @@ async def query_swimming_performance(
             else:
                 response.success = False
                 response.message = f"查询失败！不支持的类型：{performance_type}"
+                logger.error("query_swimming_performance: unsupported type=%s", performance_type)
+            if response.success:
+                logger.info("query_swimming_performance succeeded")
         except ValueError as e:
+            logger.error("query_swimming_performance ValueError: %s", e)
             response.success = False
             response.message = "查询失败！" + str(e)
         except TypeError as e:
+            logger.error("query_swimming_performance TypeError: %s", e)
             response.success = False
             response.message = "查询失败！类型错误：" + str(e)
         except KeyError as e:
+            logger.error("query_swimming_performance KeyError: %s", e)
             response.success = False
             response.message = "查询失败！键值错误：" + str(e)
         except Exception:
+            logger.exception("query_swimming_performance unexpected error")
             response.success = False
             response.message = "查询失败！系统错误"
 
@@ -111,6 +127,10 @@ async def query_swimming_summary(
         }
     """
     response = CoachingResponse(success=True, data=None, message="查询成功")
+    logger.info(
+        "query_swimming_summary: type=%s, start=%s, end=%s",
+        summary_type, start_date, end_date,
+    )
     start = to_datetime(start_date)
     if end_date is None:
         if summary_type == "weekly_summary":
@@ -121,20 +141,24 @@ async def query_swimming_summary(
     if start > end:
         response.success = False
         response.message = f"查询失败！查询的开始时间不能大于结束日期：{start_date} > {end_date}"
+        logger.warning("query_swimming_summary: start > end (%s > %s)", start_date, end_date)
         return response
     if summary_type == "weekly_summary":
         if start.weekday() != 0:
             response.success = False
             response.message = f"查询失败！周度查询的开始时间必须是周一：{start_date}"
+            logger.warning("query_swimming_summary: weekly start not Monday: %s", start_date)
             return response
         if end.weekday() != 6:
             response.success = False
             response.message = f"查询失败！周度查询的结束时间必须是周日：{end_date}"
+            logger.warning("query_swimming_summary: weekly end not Sunday: %s", end_date)
             return response
     else:
         if start.day != 1:
             response.success = False
             response.message = f"查询失败！月度查询的开始时间必须是月份第一天：{start_date}"
+            logger.warning("query_swimming_summary: monthly start not 1st: %s", start_date)
             return response
     
     db_manager = ctx.lifespan_context.db
@@ -146,16 +170,21 @@ async def query_swimming_summary(
                 start_date,
                 end_date
             )}
+            logger.info("query_swimming_summary succeeded")
         except ValueError as e:
+            logger.error("query_swimming_summary ValueError: %s", e)
             response.success = False
             response.message = "查询失败！" + str(e)
         except TypeError as e:
+            logger.error("query_swimming_summary TypeError: %s", e)
             response.success = False
             response.message = "查询失败！类型错误：" + str(e)
         except KeyError as e:
+            logger.error("query_swimming_summary KeyError: %s", e)
             response.success = False
             response.message = "查询失败！键值错误：" + str(e)
         except Exception:
+            logger.exception("query_swimming_summary unexpected error")
             response.success = False
             response.message = "查询失败！系统错误"
 
@@ -199,6 +228,10 @@ async def get_swim_records(
     注意：如需泳姿或训练计划的整体汇总表现（总距离、平均心率等），请使用 query_swimming_performance。
     """
     response = CoachingResponse(success=True, data=None, message="查询成功")
+    logger.info(
+        "get_swim_records: start=%s, end=%s, strokes=%s, page_size=%d, page_token=%s",
+        start_date, end_date, strokes, page_size, page_token,
+    )
     
     # 每页大小限制
     if page_size > 50:
@@ -223,6 +256,7 @@ async def get_swim_records(
         if not is_valid:
             response.success = False
             response.message = "分页令牌无效或已过期，请重新查询"
+            logger.warning("get_swim_records: invalid page_token")
             return response
         offset = extracted_offset
 
@@ -252,17 +286,22 @@ async def get_swim_records(
                 )
             
             response.data = result
+            logger.info("get_swim_records succeeded: %d records, has_more=%s", len(records), has_more)
             
         except ValueError as e:
+            logger.error("get_swim_records ValueError: %s", e)
             response.success = False
             response.message = "查询失败！" + str(e)
         except TypeError as e:
+            logger.error("get_swim_records TypeError: %s", e)
             response.success = False
             response.message = "查询失败！类型错误：" + str(e)
         except KeyError as e:
+            logger.error("get_swim_records KeyError: %s", e)
             response.success = False
             response.message = "查询失败！键值错误：" + str(e)
         except Exception:
+            logger.exception("get_swim_records unexpected error")
             response.success = False
             response.message = "查询失败！系统错误"
 
@@ -292,17 +331,23 @@ async def get_swim_records_by_ids(
         CoachingResponse: data 中包含 records, has_more, next_page_token
     """
     response = CoachingResponse(success=True, data=None, message="查询成功")
+    logger.info(
+        "get_swim_records_by_ids: count=%d, page_size=%d, page_token=%s",
+        len(record_numbers) if record_numbers else 0, page_size, page_token,
+    )
 
     # 参数校验
     if not record_numbers:
         response.success = False
         response.message = "record_numbers 不能为空"
+        logger.warning("get_swim_records_by_ids: empty record_numbers")
         return response
 
     MAX_IDS = 1000
     if len(record_numbers) > MAX_IDS:
         response.success = False
         response.message = f"单次最多支持查询 {MAX_IDS} 条记录，当前传入 {len(record_numbers)} 条"
+        logger.warning("get_swim_records_by_ids: too many ids: %d", len(record_numbers))
         return response
 
     page_size = max(1, min(page_size, 100))
@@ -321,6 +366,7 @@ async def get_swim_records_by_ids(
         if not is_valid:
             response.success = False
             response.message = "分页令牌无效或已过期，请重新查询"
+            logger.warning("get_swim_records_by_ids: invalid page_token")
             return response
         offset = extracted_offset
 
@@ -352,13 +398,17 @@ async def get_swim_records_by_ids(
                 )
 
             response.data = result_data
+            logger.info("get_swim_records_by_ids succeeded: %d records, has_more=%s", len(records), has_more)
         except ValueError as e:
+            logger.error("get_swim_records_by_ids ValueError: %s", e)
             response.success = False
             response.message = "查询失败！" + str(e)
         except TypeError as e:
+            logger.error("get_swim_records_by_ids TypeError: %s", e)
             response.success = False
             response.message = "查询失败！类型错误：" + str(e)
         except KeyError as e:
+            logger.error("get_swim_records_by_ids KeyError: %s", e)
             response.success = False
             response.message = "查询失败！键值错误：" + str(e)
         except Exception as e:
@@ -394,6 +444,10 @@ async def get_swim_records_segments(
     注意：如需查询记录的详细信息（含有记录编号），请使用 get_swim_records
     """
     response = CoachingResponse(success=True, data=None, message="查询成功")
+    logger.info(
+        "get_swim_records_segments: count=%d, page_size=%d, page_token=%s",
+        len(record_numbers) if record_numbers else 0, page_size, page_token,
+    )
     
     # 每页大小限制
     if page_size > 50:
@@ -415,6 +469,7 @@ async def get_swim_records_segments(
         if not is_valid:
             response.success = False
             response.message = "分页令牌无效或已过期，请重新查询"
+            logger.warning("get_swim_records_segments: invalid page_token")
             return response
         offset = extracted_offset
 
@@ -441,17 +496,22 @@ async def get_swim_records_segments(
                 )
             
             response.data = result
+            logger.info("get_swim_records_segments succeeded: %d records, has_more=%s", len(records), has_more)
             
         except ValueError as e:
+            logger.error("get_swim_records_segments ValueError: %s", e)
             response.success = False
             response.message = "查询失败！" + str(e)
         except TypeError as e:
+            logger.error("get_swim_records_segments TypeError: %s", e)
             response.success = False
             response.message = "查询失败！类型错误：" + str(e)
         except KeyError as e:
+            logger.error("get_swim_records_segments KeyError: %s", e)
             response.success = False
             response.message = "查询失败！键值错误：" + str(e)
         except Exception:
+            logger.exception("get_swim_records_segments unexpected error")
             response.success = False
             response.message = "查询失败！系统错误"
 
@@ -487,6 +547,10 @@ async def get_swim_best_records(
     注意：如需查询记录的详细信息（含有记录编号），请使用 get_swim_records
     """
     response = CoachingResponse(success=True, data=None, message="查询成功")
+    logger.info(
+        "get_swim_best_records: strokes=%s, pool_length=%s, distance_expr=%s, page_size=%d, page_token=%s",
+        strokes, pool_length, distance_expr, page_size, page_token,
+    )
     
     # 每页大小限制
     if page_size > 50:
@@ -510,6 +574,7 @@ async def get_swim_best_records(
         if not is_valid:
             response.success = False
             response.message = "分页令牌无效或已过期，请重新查询"
+            logger.warning("get_swim_best_records: invalid page_token")
             return response
         offset = extracted_offset
 
@@ -538,17 +603,22 @@ async def get_swim_best_records(
                 )
             
             response.data = result
+            logger.info("get_swim_best_records succeeded: %d records, has_more=%s", len(records), has_more)
             
         except ValueError as e:
+            logger.error("get_swim_best_records ValueError: %s", e)
             response.success = False
             response.message = "查询失败！" + str(e)
         except TypeError as e:
+            logger.error("get_swim_best_records TypeError: %s", e)
             response.success = False
             response.message = "查询失败！类型错误：" + str(e)
         except KeyError as e:
+            logger.error("get_swim_best_records KeyError: %s", e)
             response.success = False
             response.message = "查询失败！键值错误：" + str(e)
         except Exception:
+            logger.exception("get_swim_best_records unexpected error")
             response.success = False
             response.message = "查询失败！系统错误"
 

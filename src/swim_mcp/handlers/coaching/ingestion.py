@@ -14,7 +14,10 @@ from fastmcp.tools import tool
 from typing_extensions import TypedDict
 from datetime import datetime
 from swim_mcp.services.elt_service import ELTService
+from swim_mcp.utils.logger import setup_logger
 from . import CoachingResponse
+
+logger = setup_logger(__name__, use_stderr=True)
 
 
 class SwimSession(TypedDict):
@@ -87,6 +90,7 @@ async def record_swim_session(
         CoachingResponse({ success: bool, message: str, data: any })
     """
     response = CoachingResponse(success=True, data=None, message="登记成功")
+    logger.info("record_swim_session called: %d sessions", len(swim_sessions))
     elt_service = ELTService(
         db_manager=ctx.lifespan_context.db,
         llm_api_key=ctx.lifespan_context.config.llm_api_key,
@@ -99,8 +103,10 @@ async def record_swim_session(
     elt_result = elt_service.upload_raw_sessions(swim_sessions, chunk_size=1000)
     response.success = elt_result.success
     if not elt_result.success:
+        logger.error("record_swim_session failed: %s", elt_result.message)
         response.message = "登记失败！系统错误"
     else:
         response.message = "登记成功！" + elt_result.message
+        logger.info("record_swim_session completed: %s", elt_result.message)
     
     return response

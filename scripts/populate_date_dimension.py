@@ -5,9 +5,11 @@ import click
 from dotenv import load_dotenv
 from swim_mcp.db import get_db_manager
 from swim_mcp.db.utils import get_date_dimension_chunks, populate_date_dimension
+from swim_mcp.utils.logger import setup_logger
 from enums import Environment
 
 load_dotenv()
+logger = setup_logger(__name__)
 
 @click.command()
 @click.option(
@@ -64,6 +66,10 @@ def main(start, end, batch_size, dry_run, env):
         for chunk in get_date_dimension_chunks(start_date, end_date, chunk_size=batch_size):
             total_rows += len(chunk)
             batch_count += 1
+        logger.info(
+            "[dry-run] %s → %s: %d days, %d rows, %d batch(es) (batch_size=%d)",
+            start_date, end_date, total_days, total_rows, batch_count, batch_size,
+        )
         click.echo(
             f"[dry-run] {start_date} → {end_date}: "
             f"{total_days} days, {total_rows} rows, "
@@ -76,6 +82,10 @@ def main(start, end, batch_size, dry_run, env):
     environment = env.value if env else os.getenv("DB_ENVIRONMENT")
     config_path = os.getenv("DB_CONFIG_FILE")
 
+    logger.info(
+        "Populating dim_date: %s → %s (%d days, batch_size=%d, env=%s)",
+        start_date, end_date, total_days, batch_size, environment,
+    )
     click.echo(
         f"Populating dim_date: {start_date} → {end_date} "
         f"({total_days} days, batch_size={batch_size}, env={environment})"
@@ -87,6 +97,7 @@ def main(start, end, batch_size, dry_run, env):
             environment=environment,
         )
     except Exception as e:
+        logger.error("Failed to initialise DB manager: %s", e)
         raise click.ClickException(f"Failed to initialise DB manager: {e}") from e
 
     try:
@@ -98,11 +109,17 @@ def main(start, end, batch_size, dry_run, env):
                 batch_size=batch_size,
             )
     except NotImplementedError as e:
+        logger.error("populate_date_dimension not implemented: %s", e)
         raise click.ClickException(str(e)) from e
     except Exception as e:
+        logger.error("populate_date_dimension failed: %s", e)
         raise click.ClickException(f"populate_date_dimension failed: {e}") from e
 
     skipped = total_days - inserted
+    logger.info(
+        "dim_date done: %d inserted, %d skipped",
+        inserted, skipped,
+    )
     click.echo(
         f"Done. {click.style(str(inserted), fg='green')} row(s) inserted, "
         f"{click.style(str(skipped), fg='yellow')} skipped (already existed)."
