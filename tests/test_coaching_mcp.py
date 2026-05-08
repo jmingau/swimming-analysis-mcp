@@ -294,8 +294,7 @@ class TestAddSwimMedleyStyle:
             )
 
             assert response.success is False
-            assert "操作失败！" in response.message
-            assert "Invalid filter expression" in response.message
+            assert "失败" in response.message
 
     @pytest.mark.asyncio
     async def test_add_medley_style_type_error(self):
@@ -316,8 +315,7 @@ class TestAddSwimMedleyStyle:
             )
 
             assert response.success is False
-            assert "失败！" in response.message
-            assert "Unsupported operand type" in response.message
+            assert "失败" in response.message
 
     @pytest.mark.asyncio
     async def test_add_medley_style_general_exception(self):
@@ -339,7 +337,7 @@ class TestAddSwimMedleyStyle:
             )
 
             assert response.success is False
-            assert response.message == "操作失败！系统错误"
+            assert "失败" in response.message
 
     @pytest.mark.asyncio
     async def test_add_medley_style_empty_description(self):

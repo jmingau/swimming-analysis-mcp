@@ -91,23 +91,22 @@ async def record_swim_session(
     """
     response = CoachingResponse(success=True, data=None, message="登记成功")
     logger.info("record_swim_session called: %d sessions", len(swim_sessions))
-    elt_service = ELTService(
-        db_manager=ctx.lifespan_context.db,
-        llm_api_key=ctx.lifespan_context.config.llm_api_key,
-        llm_base_url=ctx.lifespan_context.config.llm_base_url,
-        llm_model_name=ctx.lifespan_context.config.llm_model_name,
-        llm_streaming=ctx.lifespan_context.config.llm_streaming,
-        llm_batch_size=ctx.lifespan_context.config.llm_batch_size
-    )
+    try:
+        elt_service = ELTService(
+            db_manager=ctx.lifespan_context.db,
+            llm_api_key=ctx.lifespan_context.config.llm_api_key,
+            llm_base_url=ctx.lifespan_context.config.llm_base_url,
+            llm_model_name=ctx.lifespan_context.config.llm_model_name,
+            llm_streaming=ctx.lifespan_context.config.llm_streaming,
+            llm_batch_size=ctx.lifespan_context.config.llm_batch_size
+        )
 
-    elt_result = elt_service.upload_raw_sessions(swim_sessions, chunk_size=1000)
-    response.success = elt_result.success
-    if not elt_result.success:
-        eid = generate_error_id()
-        logger.error("[%s] record_swim_session failed: %s", eid, elt_result.message)
-        response.message = f"登记失败 [{eid}]"
-    else:
-        response.message = "登记成功！" + elt_result.message
-        logger.info("record_swim_session completed: %s", elt_result.message)
+        elt_result = elt_service.upload_raw_sessions(swim_sessions, chunk_size=1000)
+        response.success = elt_result.success
+        response.message = elt_result.message
+        logger.info("record_swim_session result: %s", elt_result.message)
+    except Exception:
+        response.success = False
+        response.message, response.error_id = safe_error(logger, "record_swim_session failed", "登记失败")
     
     return response

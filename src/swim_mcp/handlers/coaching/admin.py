@@ -51,7 +51,7 @@ async def add_swim_medley_style(
         logger.info("add_swim_medley_style succeeded: name=%s", name)
     except Exception:
         response.success = False
-        response.message = safe_error(logger, "add_swim_medley_style failed", "操作失败") 
+        response.message, response.error_id = safe_error(logger, "add_swim_medley_style failed", "操作失败") 
     
     return response
 
@@ -86,7 +86,7 @@ async def update_swim_medley_style(
         logger.info("update_swim_medley_style succeeded: name=%s", name)
     except Exception:
         response.success = False
-        response.message = safe_error(logger, "update_swim_medley_style failed", "更新失败")
+        response.message, response.error_id = safe_error(logger, "update_swim_medley_style failed", "更新失败")
 
     return response
 
@@ -118,7 +118,7 @@ async def get_swim_medley_styles(
         response.data = dim_service.read(filters)
     except Exception:
         response.success = False
-        response.message = safe_error(logger, "get_swim_medley_styles failed", "查询失败")
+        response.message, response.error_id = safe_error(logger, "get_swim_medley_styles failed", "查询失败")
     
     return response
 
@@ -175,7 +175,7 @@ async def add_training_type(
         logger.info("add_training_type succeeded: name=%s, category=%s, purpose=%s", name, category, purpose)
     except Exception:
         response.success = False
-        response.message = safe_error(logger, "add_training_type failed", "操作失败") 
+        response.message, response.error_id = safe_error(logger, "add_training_type failed", "操作失败") 
     
     return response
 
@@ -238,7 +238,7 @@ async def update_training_type(
         logger.info("update_training_type succeeded: name=%s", name)
     except Exception:
         response.success = False
-        response.message = safe_error(logger, "update_training_type failed", "更新失败")
+        response.message, response.error_id = safe_error(logger, "update_training_type failed", "更新失败")
 
     return response
 
@@ -270,7 +270,7 @@ async def get_training_types(
         response.data = dim_service.read(filters)
     except Exception:
         response.success = False
-        response.message = safe_error(logger, "get_training_types failed", "查询失败")
+        response.message, response.error_id = safe_error(logger, "get_training_types failed", "查询失败")
     
     return response
 
@@ -321,7 +321,7 @@ async def add_training_plan(
         logger.info("add_training_plan succeeded: name=%s", name)
     except Exception:
         response.success = False
-        response.message = safe_error(logger, "add_training_plan failed", "操作失败")
+        response.message, response.error_id = safe_error(logger, "add_training_plan failed", "操作失败")
     
     return response
 
@@ -376,7 +376,7 @@ async def update_training_plan(
         logger.info("update_training_plan succeeded: name=%s", name)
     except Exception:
         response.success = False
-        response.message = safe_error(logger, "update_training_plan failed", "更新失败")
+        response.message, response.error_id = safe_error(logger, "update_training_plan failed", "更新失败")
 
     return response
 
@@ -433,6 +433,6 @@ async def get_training_plans(
         response.data = dim_service.read(filters)
     except Exception:
         response.success = False
-        response.message = safe_error(logger, "get_training_plans failed", "查询失败") 
+        response.message, response.error_id = safe_error(logger, "get_training_plans failed", "查询失败") 
     
     return response

@@ -128,26 +128,21 @@ class ELTService:
         """
         result = ETLResult()
         expected_count = len(raw_rows)
-        try:
-            with self._db_manager.write_session() as session:
-                for i in range(0, expected_count, chunk_size):
-                    chunk = raw_rows[i:i+chunk_size]
-                    insert_stmt = get_upsert_stmt(session, chunk,
-                                                RawPersonalSwimmingData, 
-                                                ["record_date"],
-                                                'do_update')
-                    cursor_result = session.execute(insert_stmt)
-                    result.processed += cursor_result.rowcount
-                    if i > 0 and i % (chunk_size * 10) == 0:
-                        session.flush()
-            result.skipped = expected_count - result.processed
-            result.success = True
-            result.message = f"Processed {result.processed} rows, skipped {result.skipped} rows"
-        except Exception as e:
-            result.failed = expected_count
-            eid = generate_error_id()
-            logger.exception("[%s] upload_raw_sessions failed: %s", eid, e)
-            result.message = f"upload_raw_sessions failed [{eid}]"
+        with self._db_manager.write_session() as session:
+            for i in range(0, expected_count, chunk_size):
+                chunk = raw_rows[i:i+chunk_size]
+                insert_stmt = get_upsert_stmt(session, chunk,
+                                            RawPersonalSwimmingData, 
+                                            ["record_date"],
+                                            'do_update')
+                cursor_result = session.execute(insert_stmt)
+                result.processed += cursor_result.rowcount
+                if i > 0 and i % (chunk_size * 10) == 0:
+                    session.flush()
+        result.skipped = expected_count - result.processed
+        result.message = f"Successful to upload raw sessions: {result.processed} rows, skipped {result.skipped} rows."
+        result.success = True
+        
         return result
     
     def load_raw_sessions(self, start_date: str, end_date: str,

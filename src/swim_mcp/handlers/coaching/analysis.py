@@ -85,7 +85,7 @@ async def query_swimming_performance(
                 logger.info("query_swimming_performance succeeded")
         except Exception:
             response.success = False
-            response.message = safe_error(logger, "query_swimming_performance failed", "查询失败")
+            response.message, response.error_id = safe_error(logger, "query_swimming_performance failed", "查询失败")
 
     return response
 
@@ -160,7 +160,7 @@ async def query_swimming_summary(
             logger.info("query_swimming_summary succeeded")
         except Exception:
             response.success = False
-            response.message = safe_error(logger, "query_swimming_summary failed", "查询失败")
+            response.message, response.error_id = safe_error(logger, "query_swimming_summary failed", "查询失败")
 
     return response
 
@@ -264,7 +264,7 @@ async def get_swim_records(
             
         except Exception:
             response.success = False
-            response.message = safe_error(logger, "get_swim_records failed", "查询失败")
+            response.message, response.error_id = safe_error(logger, "get_swim_records failed", "查询失败")
 
     return response
 
@@ -362,7 +362,7 @@ async def get_swim_records_by_ids(
             logger.info("get_swim_records_by_ids succeeded: %d records, has_more=%s", len(records), has_more)
         except Exception:
             response.success = False
-            response.message = safe_error(logger, "get_swim_records_by_ids failed", "查询失败")
+            response.message, response.error_id = safe_error(logger, "get_swim_records_by_ids failed", "查询失败")
 
     return response
 
@@ -449,7 +449,7 @@ async def get_swim_records_segments(
             
         except Exception:
             response.success = False
-            response.message = safe_error(logger, "get_swim_records_segments failed", "查询失败")
+            response.message, response.error_id = safe_error(logger, "get_swim_records_segments failed", "查询失败")
 
     return response
 
@@ -543,6 +543,6 @@ async def get_swim_best_records(
             
         except Exception:
             response.success = False
-            response.message = safe_error(logger, "get_swim_best_records failed", "查询失败")
+            response.message, response.error_id = safe_error(logger, "get_swim_best_records failed", "查询失败")
 
     return response

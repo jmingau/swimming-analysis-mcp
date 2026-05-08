@@ -52,7 +52,7 @@ def safe_error(
     logger: logging.Logger,
     context: str,
     message_to_user: str = "系统错误",
-) -> str:
+) -> tuple[str, str]:
     """安全处理异常 — 在 ``except`` 块中调用。
 
     完整做法：
@@ -66,11 +66,11 @@ def safe_error(
         message_to_user: 返回给用户的消息前缀，默认 ``"系统错误"``。
 
     Returns:
-        脱敏后的用户消息（含错误 ID），如 ``"系统错误 [ERR-20260508-0001]"``。
+        (脱敏后的用户消息（含错误 ID），如 ``"系统错误 [ERR-20260508-0001]"``, 错误 ID)
     """
     eid = generate_error_id()
     logger.exception("[%s] %s", eid, context)
-    return f"{message_to_user} [{eid}]"
+    return (f"{message_to_user} [{eid}]", eid)
 
 
 # ── Runtime helpers ──────────────────────────────────────────────────────────
