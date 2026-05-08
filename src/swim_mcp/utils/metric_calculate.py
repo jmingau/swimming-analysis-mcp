@@ -276,13 +276,30 @@ def compute_avg_heart_rate_from_records(
 def compute_avg_pace_from_records(
     data: Union[pd.DataFrame, List[dict]],
     distance_col: str = "distance_meters",
-    time_col: str = "moving_time_seconds"
+    time_col: str = "moving_time_seconds",
+    stroke_count_col: str = "stroke_count"
 ) -> Optional[float]:
     """
     从记录集合中计算平均配速（秒/100m），使用总移动时间/总距离。
+    注意：需要排除无划次的记录。
+    
+    Args:
+        data: 数据源，可以是 DataFrame 或字典列表
+        distance_col: 距离列名
+        time_col: 移动时间列名
+        stroke_count_col: 划次列名，用于过滤无划次的记录
+    
+    Returns:
+        平均配速（秒/100m）
     """
-    total_distance = int(_extract_column(data, distance_col).sum())
-    total_moving = float(_extract_column(data, time_col).sum())
+    stroke_count_series = _extract_column(data, stroke_count_col)
+    distance_series = _extract_column(data, distance_col)
+    moving_series = _extract_column(data, time_col)
+    mask = stroke_count_series.notna() & (stroke_count_series > 0)
+    if mask.sum() == 0:
+        return None
+    total_distance = int(distance_series[mask].sum())
+    total_moving = float(moving_series[mask].sum())
     return get_avg_pace_per_100m(total_moving, total_distance)
 
 
@@ -293,10 +310,25 @@ def compute_avg_stroke_rate_from_records(
 ) -> Optional[int]:
     """
     从记录集合中计算平均划频（次/分钟），使用总划次和总移动时间。
-    注意：此函数假设 stroke_count_col 直接为每段总划次，而不是划频。
+    注意：
+      - 此函数假设 stroke_count_col 直接为每段总划次，而不是划频。
+      - 需要排除无划次的记录。
+
+    Args:
+        data: 数据源，可以是 DataFrame 或字典列表
+        stroke_count_col: 划次列名
+        time_col: 移动时间列名
+
+    Returns:
+        平均划频（次/分钟）
     """
-    total_strokes = int(_extract_column(data, stroke_count_col).sum())
-    total_moving = float(_extract_column(data, time_col).sum())
+    stroke_count_series = _extract_column(data, stroke_count_col)
+    moving_series = _extract_column(data, time_col)
+    mask = stroke_count_series.notna() & (stroke_count_series > 0)
+    if mask.sum() == 0:
+        return None
+    total_strokes = int(stroke_count_series[mask].sum())
+    total_moving = float(moving_series[mask].sum())
     return get_avg_stroke_rate(total_strokes, total_moving)
 
 
@@ -307,10 +339,25 @@ def compute_avg_stroke_distance_from_records(
 ) -> Optional[int]:
     """
     从记录集合中计算平均划距（厘米），使用总距离和总划次。
-    注意：此函数假设 stroke_count_col 直接为每段总划次，而不是划频。
+    注意：
+      - 此函数假设 stroke_count_col 直接为每段总划次，而不是划频。
+      - 需要排除无划次的记录。
+
+    Args:
+        data: 数据源，可以是 DataFrame 或字典列表
+        distance_col: 距离列名
+        stroke_count_col: 划次列名
+
+    Returns:
+        平均划距（厘米）
     """
-    total_distance = int(_extract_column(data, distance_col).sum())
-    total_strokes = int(_extract_column(data, stroke_count_col).sum())
+    stroke_count_series = _extract_column(data, stroke_count_col)
+    distance_series = _extract_column(data, distance_col)
+    mask = stroke_count_series.notna() & (stroke_count_series > 0)
+    if mask.sum() == 0:
+        return None
+    total_distance = int(distance_series[mask].sum())
+    total_strokes = int(stroke_count_series[mask].sum())
     return get_avg_stroke_distance_cm(total_distance, total_strokes)
 
 
@@ -322,7 +369,10 @@ def compute_avg_swolf_from_records(
     """
     从记录集合中计算平均 SWOLF（基于手表提供的单次 swolf 做距离/时间加权）。
     这是推荐的标准做法。
-    注意：此函数假设 swolf_col 为 SWOLF 值，而不是 SWOLF_raw 值。
+    注意：
+      - 此函数假设 swolf_col 为 SWOLF 值，而不是 SWOLF_raw 值。
+      - 需要排除SWOLF为`0`的记录。
+
     Args:
         data: 数据源，可以是 DataFrame 或字典列表
         swolf_col: SWOLF 列名
@@ -340,7 +390,7 @@ def compute_avg_swolf_from_records(
 
 def compute_best_swolf_from_records(
     data: Union[pd.DataFrame, List[dict]],
-    swolf_col: str = "avg_swolf"
+    swolf_col: str = "swolf_raw"
 ) -> Optional[int]:
     """从记录集合中直接提取最佳（最小）SWOLF值"""
     series = _extract_column(data, swolf_col)
@@ -350,11 +400,16 @@ def compute_best_swolf_from_records(
 
 def compute_best_pace_from_records(
     data: Union[pd.DataFrame, List[dict]],
-    pace_col: str = "avg_pace_seconds_per_100m"
+    pace_col: str = "avg_pace_seconds_per_100m",
+    stroke_count_col: str = "stroke_count"
 ) -> Optional[float]:
-    """从记录集合中提取最佳配速（最小值）"""
+    """从记录集合中提取最佳配速（最小值），需要排除没有划次的记录"""
+    stroke_count_series = _extract_column(data, stroke_count_col)
+    mask = stroke_count_series.notna() & (stroke_count_series > 0)
+    if mask.sum() == 0:
+        return None
     series = _extract_column(data, pace_col)
-    valid = series[series > 0]
+    valid = series[mask]
     return float(valid.min()) if not valid.empty else None
 
 
@@ -362,9 +417,9 @@ def compute_best_stroke_distance_from_records(
     data: Union[pd.DataFrame, List[dict]],
     sd_col: str = "stroke_distance"
 ) -> Optional[int]:
-    """从记录集合中提取最佳划距（最大值）"""
+    """从记录集合中提取最佳划距（最大值），需要排除没有划次的记录"""
     series = _extract_column(data, sd_col)
-    valid = series[series > 0]
+    valid = series[series>0]
     return int(valid.max()) if not valid.empty else None
 
 
@@ -426,8 +481,12 @@ def compute_best_swolf_with_info(
         若无有效记录，返回 None
     """
     if isinstance(data, pd.DataFrame):
+        if data.empty:
+            return None
         df = data
     else:
+        if not data:
+            return None
         df = pd.DataFrame(data)
 
     required_cols = [swolf_col, id_col, date_col]
@@ -456,17 +515,20 @@ def compute_best_pace_with_info(
     data: Union[pd.DataFrame, List[dict]],
     pace_col: str = "avg_pace_seconds_per_100m",
     id_col: str = "training_record_id",
-    date_col: str = "swim_date"
+    date_col: str = "swim_date",
+    stroke_count_col: str = "stroke_count"
 ) -> Optional[Dict[str, Any]]:
     """
     从记录集合中提取最佳（最小）配速及其关联信息。
     同值取最早记录（按 record_id 升序）。
+    排除没有划次的记录。
 
     Args:
         data: 记录集合
         pace_col: 配速列名
         id_col: 记录ID列名
         date_col: 日期列名
+        stroke_count_col: 划次数列名
 
     Returns:
         若找到有效记录，返回：
@@ -478,16 +540,20 @@ def compute_best_pace_with_info(
         若无有效记录，返回 None
     """
     if isinstance(data, pd.DataFrame):
+        if data.empty:
+            return None
         df = data
     else:
+        if not data:
+            return None
         df = pd.DataFrame(data)
 
-    required_cols = [pace_col, id_col, date_col]
+    required_cols = [pace_col, id_col, date_col, stroke_count_col]
     for col in required_cols:
         if col not in df.columns:
             return None
 
-    valid = df[df[pace_col].notna() & (df[pace_col] > 0)]
+    valid = df[df[stroke_count_col].notna() & (df[stroke_count_col] > 0)]
     if valid.empty:
         return None
 
@@ -508,7 +574,7 @@ def compute_best_stroke_distance_with_info(
     data: Union[pd.DataFrame, List[dict]],
     sd_col: str = "stroke_distance",
     id_col: str = "training_record_id",
-    date_col: str = "swim_date"
+    date_col: str = "swim_date",
 ) -> Optional[Dict[str, Any]]:
     """
     从记录集合中提取最佳（最大）划距及其关联信息。
@@ -530,8 +596,12 @@ def compute_best_stroke_distance_with_info(
         若无有效记录，返回 None
     """
     if isinstance(data, pd.DataFrame):
+        if data.empty:
+            return None
         df = data
     else:
+        if not data:
+            return None
         df = pd.DataFrame(data)
 
     required_cols = [sd_col, id_col, date_col]

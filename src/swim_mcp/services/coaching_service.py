@@ -378,28 +378,30 @@ class CoachingService:
         for pool_length, group in sessions_df.groupby("pool_length"):
             if group.empty:
                 continue
+            # 有效游泳记录过滤
+            valid = group[(group["stroke_count"] > 0) | (group["swolf_raw"] > 0)]
             pool_metrics = {
                 "pool_length": pool_length,
                 "sessions_count": len(group),
                 "total_distance_meters": int(group["distance_meters"].sum()),
-                "avg_pace_sec_per_100m": compute_avg_pace_from_records(group),
+                "avg_pace_sec_per_100m": compute_avg_pace_from_records(valid),
                 "best_pace_sec_per_100m": None,
                 "best_pace_date": None,
                 "best_pace_session_id": None,
-                "pace_trend": _pace_trend(group["avg_pace_seconds_per_100m"]),
-                "avg_stroke_rate": compute_avg_stroke_rate_from_records(group),
-                "avg_stroke_distance_cm": compute_avg_stroke_distance_from_records(group),
+                "pace_trend": _pace_trend(valid["avg_pace_seconds_per_100m"]),
+                "avg_stroke_rate": compute_avg_stroke_rate_from_records(valid),
+                "avg_stroke_distance_cm": compute_avg_stroke_distance_from_records(valid),
                 "best_stroke_distance_cm": None,
                 "best_stroke_distance_date": None,
                 "best_stroke_distance_session_id": None,
-                "stroke_distance_trend": _stroke_distance_trend(group["stroke_distance"]),
-                "avg_swolf": compute_avg_swolf_from_records(group, "swolf_raw"),
+                "stroke_distance_trend": _stroke_distance_trend(valid["stroke_distance"]),
+                "avg_swolf": compute_avg_swolf_from_records(valid, "swolf_raw"),
                 "best_swolf": None,
                 "best_swolf_date": None,
                 "best_swolf_session_id": None,
-                "swolf_trend": _swolf_trend(group["swolf_raw"]),
+                "swolf_trend": _swolf_trend(valid["swolf_raw"]),
             }
-            best_pace = compute_best_pace_with_info(group,
+            best_pace = compute_best_pace_with_info(valid,
                                                          pace_col="avg_pace_seconds_per_100m",
                                                          id_col="training_record_id",
                                                          date_col="full_date")
@@ -408,7 +410,7 @@ class CoachingService:
                 pool_metrics["best_pace_date"] = best_pace["date"]
                 pool_metrics["best_pace_session_id"] = best_pace["session_id"]
 
-            best_stroke_distance = compute_best_stroke_distance_with_info(group,
+            best_stroke_distance = compute_best_stroke_distance_with_info(valid,
                                                                      sd_col="stroke_distance",
                                                                      id_col="training_record_id",
                                                                      date_col="full_date")
@@ -417,7 +419,7 @@ class CoachingService:
                 pool_metrics["best_stroke_distance_date"] = best_stroke_distance["date"]
                 pool_metrics["best_stroke_distance_session_id"] = best_stroke_distance["session_id"]
 
-            best_swolf = compute_best_swolf_with_info(group,
+            best_swolf = compute_best_swolf_with_info(valid,
                                                          swolf_col="swolf_raw",
                                                          id_col="training_record_id",
                                                          date_col="full_date")
