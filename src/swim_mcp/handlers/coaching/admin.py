@@ -9,7 +9,10 @@ from fastmcp.tools import tool
 from fastmcp import Context
 from swim_mcp.services.admin_service import get_dim_service
 from swim_mcp.utils.elt import to_datetime
+from swim_mcp.utils.logger import setup_logger, safe_error
 from . import CoachingResponse
+
+logger = setup_logger(__name__, use_stderr=True)
 
 
 @tool(tags={"admin", "write"})
@@ -35,6 +38,7 @@ async def add_swim_medley_style(
         }
     ]
     try:
+        logger.info("add_swim_medley_style: name=%s", name)
         dim_service = get_dim_service(db_manager, dimension_table)
         exist = dim_service.read([("combination_name", "=", name)])
         if exist:
@@ -44,15 +48,10 @@ async def add_swim_medley_style(
             return response
         dim_service.create(data)
         response.data = f"成功添加混合泳组合 '{name}'"
-    except ValueError as e:
+        logger.info("add_swim_medley_style succeeded: name=%s", name)
+    except Exception:
         response.success = False
-        response.message = "操作失败！" + str(e)
-    except TypeError as e:
-        response.success = False
-        response.message = "失败！" + str(e)
-    except Exception as e:
-        response.success = False
-        response.message = "操作失败！系统错误" 
+        response.message, response.error_id = safe_error(logger, "add_swim_medley_style failed", "操作失败") 
     
     return response
 
@@ -74,17 +73,20 @@ async def update_swim_medley_style(
     db_manager = ctx.lifespan_context.db
     dimension_table = "swim_combinations"
     try:
+        logger.info("update_swim_medley_style: name=%s", name)
         filters = {"combination_name": name}
         dim_service = get_dim_service(db_manager, dimension_table)
         result = dim_service.update({"description": description}, filters)
         if result == 0:
             response.success = False
             response.message = "没有匹配的记录"
+            logger.warning("update_swim_medley_style: no record found for %s", name)
             return response
         response.message = f"成功更新 '{name}' 的内容"
-    except Exception as e:
+        logger.info("update_swim_medley_style succeeded: name=%s", name)
+    except Exception:
         response.success = False
-        response.message = "操作失败！系统错误"
+        response.message, response.error_id = safe_error(logger, "update_swim_medley_style failed", "更新失败")
 
     return response
 
@@ -106,6 +108,7 @@ async def get_swim_medley_styles(
     db_manager = ctx.lifespan_context.db
     dimension_table = "swim_combinations"
     try:
+        logger.info("get_swim_medley_styles: names=%s, keyword=%s", names, keyword)
         dim_service = get_dim_service(db_manager, dimension_table)
         filters = []
         if names:
@@ -113,18 +116,9 @@ async def get_swim_medley_styles(
         elif keyword:
             filters.append(("combination_name", "like", f"%{keyword}%"))
         response.data = dim_service.read(filters)
-    except ValueError as e:
-        response.success = False
-        response.message = "操作失败！" + str(e)
-    except TypeError as e:
-        response.success = False
-        response.message = "操作失败！" + str(e)
-    except KeyError as e:
-        response.success = False
-        response.message = "操作失败！" + str(e)
     except Exception:
         response.success = False
-        response.message = "操作失败！"
+        response.message, response.error_id = safe_error(logger, "get_swim_medley_styles failed", "查询失败")
     
     return response
 
@@ -168,23 +162,20 @@ async def add_training_type(
         "description": description,
     }]
     try:
+        logger.info("add_training_type: name=%s, category=%s, purpose=%s, intensity=%s", name, category, purpose, intensity)
         dim_service = get_dim_service(db_manager, dimension_table)
         exist = dim_service.read([("training_type_name", "=", name)])
         if exist:
             response.success = False
             response.message = f"该训练类型 '{name}' 已存在" 
+            logger.warning("add_training_type: duplicate name=%s", name)
             return response
         dim_service.create(data)
         response.data = f"成功添加训练类型 '{name}'"
-    except ValueError as e:
-        response.success = False
-        response.message = "操作失败！" + str(e)
-    except TypeError as e:
-        response.success = False
-        response.message = "失败！" + str(e)
+        logger.info("add_training_type succeeded: name=%s, category=%s, purpose=%s", name, category, purpose)
     except Exception:
         response.success = False
-        response.message = "操作失败！" 
+        response.message, response.error_id = safe_error(logger, "add_training_type failed", "操作失败") 
     
     return response
 
@@ -218,6 +209,7 @@ async def update_training_type(
     db_manager = ctx.lifespan_context.db
     dimension_table = "swim_train_type"
     try:
+        logger.info("update_training_type: name=%s", name)
         filters = {"training_type_name": name}
         data = {}
         field_map = {
@@ -233,17 +225,20 @@ async def update_training_type(
         if not data:
             response.success = False
             response.message = "操作失败！没有提供任何更新字段"
+            logger.warning("update_training_type: no fields provided for %s", name)
             return response
         dim_service = get_dim_service(db_manager, dimension_table)
         result = dim_service.update(data, filters)
         if result == 0:
             response.success = False
             response.message = "操作失败！没有匹配的记录"
+            logger.warning("update_training_type: no record found for %s", name)
             return response
         response.message = f"成功更新 '{name}' 的内容"
+        logger.info("update_training_type succeeded: name=%s", name)
     except Exception:
         response.success = False
-        response.message = "操作失败！"
+        response.message, response.error_id = safe_error(logger, "update_training_type failed", "更新失败")
 
     return response
 
@@ -265,6 +260,7 @@ async def get_training_types(
     db_manager = ctx.lifespan_context.db
     dimension_table = "swim_train_type"
     try:
+        logger.info("get_training_types: names=%s, keyword=%s", names, keyword)
         dim_service = get_dim_service(db_manager, dimension_table)
         filters = []
         if names:
@@ -272,18 +268,9 @@ async def get_training_types(
         elif keyword:
             filters.append(("training_type_name", "like", f"%{keyword}%"))
         response.data = dim_service.read(filters)
-    except KeyError as e:
-        response.success = False
-        response.message = "操作失败！" + str(e)
-    except ValueError as e:
-        response.success = False
-        response.message = "操作失败！" + str(e)
-    except TypeError as e:
-        response.success = False
-        response.message = "操作失败！" + str(e)
     except Exception:
         response.success = False
-        response.message = "操作失败！"
+        response.message, response.error_id = safe_error(logger, "get_training_types failed", "查询失败")
     
     return response
 
@@ -321,23 +308,20 @@ async def add_training_plan(
         "description": description,
     }]
     try:
+        logger.info("add_training_plan: name=%s, status=%s", name, status)
         dim_service = get_dim_service(db_manager, dimension_table)
         exist = dim_service.read([("training_plan_name", "=", name)])
         if exist:
             response.success = False
             response.message = f"该训练计划 '{name}' 已存在" 
+            logger.warning("add_training_plan: duplicate name=%s", name)
             return response
         dim_service.create(data)
         response.message = f"成功添加训练计划 '{name}'"
-    except ValueError as e:
+        logger.info("add_training_plan succeeded: name=%s", name)
+    except Exception:
         response.success = False
-        response.message = "失败！" + str(e)
-    except TypeError as e:
-        response.success = False
-        response.message = "失败！" + str(e)
-    except Exception as e:
-        response.success = False
-        response.message = "系统错误！"
+        response.message, response.error_id = safe_error(logger, "add_training_plan failed", "操作失败")
     
     return response
 
@@ -366,6 +350,7 @@ async def update_training_plan(
     db_manager = ctx.lifespan_context.db
     dimension_table = "swim_train_plan"
     try:
+        logger.info("update_training_plan: name=%s", name)
         filters = {"training_plan_name": name}
         field_map = {
             "plan_status": status,
@@ -378,20 +363,20 @@ async def update_training_plan(
         if not data:
             response.success = False
             response.message = "没有提供任何更新字段"
+            logger.warning("update_training_plan: no fields provided for %s", name)
             return response
         dim_service = get_dim_service(db_manager, dimension_table)
         result = dim_service.update(data, filters)
         if result == 0:
             response.success = False
             response.message = "没有匹配的记录"
+            logger.warning("update_training_plan: no record found for %s", name)
             return response
         response.message = f"成功更新 '{name}' 的内容"
-    except ValueError as e:
+        logger.info("update_training_plan succeeded: name=%s", name)
+    except Exception:
         response.success = False
-        response.message = "失败！" + str(e)
-    except Exception as e:
-        response.success = False
-        response.message = "系统错误！"
+        response.message, response.error_id = safe_error(logger, "update_training_plan failed", "更新失败")
 
     return response
 
@@ -443,16 +428,11 @@ async def get_training_plans(
         filters.append(("start_date", "<=", end_date))
 
     try:
+        logger.info("get_training_plans: names=%s, status=%s, keyword=%s", names, status, keyword)
         dim_service = get_dim_service(db_manager, dimension_table)
         response.data = dim_service.read(filters)
-    except ValueError as e:
+    except Exception:
         response.success = False
-        response.message = "失败！" + str(e)
-    except TypeError as e:
-        response.success = False
-        response.message = "操作失败！" + str(e)
-    except Exception as e:
-        response.success = False
-        response.message = "操作失败！" 
+        response.message, response.error_id = safe_error(logger, "get_training_plans failed", "查询失败") 
     
     return response
