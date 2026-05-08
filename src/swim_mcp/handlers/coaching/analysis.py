@@ -7,7 +7,7 @@ from fastmcp import Context
 from fastmcp.tools import tool
 from swim_mcp.services.coaching_service import CoachingService
 from swim_mcp.utils.elt import to_datetime
-from swim_mcp.utils.logger import setup_logger
+from swim_mcp.utils.logger import setup_logger, safe_error
 from datetime import timedelta
 from typing import List, Tuple, Any, Literal
 from swim_mcp.utils.pagination import create_page_token, validate_and_extract_page_token
@@ -83,22 +83,9 @@ async def query_swimming_performance(
                 logger.error("query_swimming_performance: unsupported type=%s", performance_type)
             if response.success:
                 logger.info("query_swimming_performance succeeded")
-        except ValueError as e:
-            logger.error("query_swimming_performance ValueError: %s", e)
-            response.success = False
-            response.message = "查询失败！" + str(e)
-        except TypeError as e:
-            logger.error("query_swimming_performance TypeError: %s", e)
-            response.success = False
-            response.message = "查询失败！类型错误：" + str(e)
-        except KeyError as e:
-            logger.error("query_swimming_performance KeyError: %s", e)
-            response.success = False
-            response.message = "查询失败！键值错误：" + str(e)
         except Exception:
-            logger.exception("query_swimming_performance unexpected error")
             response.success = False
-            response.message = "查询失败！系统错误"
+            response.message = safe_error(logger, "query_swimming_performance failed", "查询失败")
 
     return response
 
@@ -171,22 +158,9 @@ async def query_swimming_summary(
                 end_date
             )}
             logger.info("query_swimming_summary succeeded")
-        except ValueError as e:
-            logger.error("query_swimming_summary ValueError: %s", e)
-            response.success = False
-            response.message = "查询失败！" + str(e)
-        except TypeError as e:
-            logger.error("query_swimming_summary TypeError: %s", e)
-            response.success = False
-            response.message = "查询失败！类型错误：" + str(e)
-        except KeyError as e:
-            logger.error("query_swimming_summary KeyError: %s", e)
-            response.success = False
-            response.message = "查询失败！键值错误：" + str(e)
         except Exception:
-            logger.exception("query_swimming_summary unexpected error")
             response.success = False
-            response.message = "查询失败！系统错误"
+            response.message = safe_error(logger, "query_swimming_summary failed", "查询失败")
 
     return response
 
@@ -288,22 +262,9 @@ async def get_swim_records(
             response.data = result
             logger.info("get_swim_records succeeded: %d records, has_more=%s", len(records), has_more)
             
-        except ValueError as e:
-            logger.error("get_swim_records ValueError: %s", e)
-            response.success = False
-            response.message = "查询失败！" + str(e)
-        except TypeError as e:
-            logger.error("get_swim_records TypeError: %s", e)
-            response.success = False
-            response.message = "查询失败！类型错误：" + str(e)
-        except KeyError as e:
-            logger.error("get_swim_records KeyError: %s", e)
-            response.success = False
-            response.message = "查询失败！键值错误：" + str(e)
         except Exception:
-            logger.exception("get_swim_records unexpected error")
             response.success = False
-            response.message = "查询失败！系统错误"
+            response.message = safe_error(logger, "get_swim_records failed", "查询失败")
 
     return response
 
@@ -399,21 +360,9 @@ async def get_swim_records_by_ids(
 
             response.data = result_data
             logger.info("get_swim_records_by_ids succeeded: %d records, has_more=%s", len(records), has_more)
-        except ValueError as e:
-            logger.error("get_swim_records_by_ids ValueError: %s", e)
+        except Exception:
             response.success = False
-            response.message = "查询失败！" + str(e)
-        except TypeError as e:
-            logger.error("get_swim_records_by_ids TypeError: %s", e)
-            response.success = False
-            response.message = "查询失败！类型错误：" + str(e)
-        except KeyError as e:
-            logger.error("get_swim_records_by_ids KeyError: %s", e)
-            response.success = False
-            response.message = "查询失败！键值错误：" + str(e)
-        except Exception as e:
-            response.success = False
-            response.message = f"查询失败！系统错误"
+            response.message = safe_error(logger, "get_swim_records_by_ids failed", "查询失败")
 
     return response
 
@@ -498,22 +447,9 @@ async def get_swim_records_segments(
             response.data = result
             logger.info("get_swim_records_segments succeeded: %d records, has_more=%s", len(records), has_more)
             
-        except ValueError as e:
-            logger.error("get_swim_records_segments ValueError: %s", e)
-            response.success = False
-            response.message = "查询失败！" + str(e)
-        except TypeError as e:
-            logger.error("get_swim_records_segments TypeError: %s", e)
-            response.success = False
-            response.message = "查询失败！类型错误：" + str(e)
-        except KeyError as e:
-            logger.error("get_swim_records_segments KeyError: %s", e)
-            response.success = False
-            response.message = "查询失败！键值错误：" + str(e)
         except Exception:
-            logger.exception("get_swim_records_segments unexpected error")
             response.success = False
-            response.message = "查询失败！系统错误"
+            response.message = safe_error(logger, "get_swim_records_segments failed", "查询失败")
 
     return response
 
@@ -605,21 +541,8 @@ async def get_swim_best_records(
             response.data = result
             logger.info("get_swim_best_records succeeded: %d records, has_more=%s", len(records), has_more)
             
-        except ValueError as e:
-            logger.error("get_swim_best_records ValueError: %s", e)
-            response.success = False
-            response.message = "查询失败！" + str(e)
-        except TypeError as e:
-            logger.error("get_swim_best_records TypeError: %s", e)
-            response.success = False
-            response.message = "查询失败！类型错误：" + str(e)
-        except KeyError as e:
-            logger.error("get_swim_best_records KeyError: %s", e)
-            response.success = False
-            response.message = "查询失败！键值错误：" + str(e)
         except Exception:
-            logger.exception("get_swim_best_records unexpected error")
             response.success = False
-            response.message = "查询失败！系统错误"
+            response.message = safe_error(logger, "get_swim_best_records failed", "查询失败")
 
     return response

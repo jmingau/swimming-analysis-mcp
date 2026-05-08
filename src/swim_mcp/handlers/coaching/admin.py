@@ -9,7 +9,7 @@ from fastmcp.tools import tool
 from fastmcp import Context
 from swim_mcp.services.admin_service import get_dim_service
 from swim_mcp.utils.elt import to_datetime
-from swim_mcp.utils.logger import setup_logger
+from swim_mcp.utils.logger import setup_logger, safe_error
 from . import CoachingResponse
 
 logger = setup_logger(__name__, use_stderr=True)
@@ -49,18 +49,9 @@ async def add_swim_medley_style(
         dim_service.create(data)
         response.data = f"成功添加混合泳组合 '{name}'"
         logger.info("add_swim_medley_style succeeded: name=%s", name)
-    except ValueError as e:
-        logger.error("add_swim_medley_style ValueError: %s", e)
-        response.success = False
-        response.message = "操作失败！" + str(e)
-    except TypeError as e:
-        logger.error("add_swim_medley_style TypeError: %s", e)
-        response.success = False
-        response.message = "失败！" + str(e)
     except Exception:
-        logger.exception("add_swim_medley_style unexpected error")
         response.success = False
-        response.message = "操作失败！系统错误" 
+        response.message = safe_error(logger, "add_swim_medley_style failed", "操作失败") 
     
     return response
 
@@ -93,10 +84,9 @@ async def update_swim_medley_style(
             return response
         response.message = f"成功更新 '{name}' 的内容"
         logger.info("update_swim_medley_style succeeded: name=%s", name)
-    except Exception as e:
-        logger.exception("update_swim_medley_style failed")
+    except Exception:
         response.success = False
-        response.message = "操作失败！系统错误"
+        response.message = safe_error(logger, "update_swim_medley_style failed", "更新失败")
 
     return response
 
@@ -126,22 +116,9 @@ async def get_swim_medley_styles(
         elif keyword:
             filters.append(("combination_name", "like", f"%{keyword}%"))
         response.data = dim_service.read(filters)
-    except ValueError as e:
-        logger.error("get_swim_medley_styles ValueError: %s", e)
-        response.success = False
-        response.message = "操作失败！" + str(e)
-    except TypeError as e:
-        logger.error("get_swim_medley_styles TypeError: %s", e)
-        response.success = False
-        response.message = "操作失败！" + str(e)
-    except KeyError as e:
-        logger.error("get_swim_medley_styles KeyError: %s", e)
-        response.success = False
-        response.message = "操作失败！" + str(e)
     except Exception:
-        logger.exception("get_swim_medley_styles unexpected error")
         response.success = False
-        response.message = "操作失败！"
+        response.message = safe_error(logger, "get_swim_medley_styles failed", "查询失败")
     
     return response
 
@@ -196,18 +173,9 @@ async def add_training_type(
         dim_service.create(data)
         response.data = f"成功添加训练类型 '{name}'"
         logger.info("add_training_type succeeded: name=%s, category=%s, purpose=%s", name, category, purpose)
-    except ValueError as e:
-        logger.error("add_training_type ValueError: %s", e)
-        response.success = False
-        response.message = "操作失败！" + str(e)
-    except TypeError as e:
-        logger.error("add_training_type TypeError: %s", e)
-        response.success = False
-        response.message = "失败！" + str(e)
     except Exception:
-        logger.exception("add_training_type unexpected error")
         response.success = False
-        response.message = "操作失败！" 
+        response.message = safe_error(logger, "add_training_type failed", "操作失败") 
     
     return response
 
@@ -269,9 +237,8 @@ async def update_training_type(
         response.message = f"成功更新 '{name}' 的内容"
         logger.info("update_training_type succeeded: name=%s", name)
     except Exception:
-        logger.exception("update_training_type unexpected error")
         response.success = False
-        response.message = "操作失败！"
+        response.message = safe_error(logger, "update_training_type failed", "更新失败")
 
     return response
 
@@ -301,22 +268,9 @@ async def get_training_types(
         elif keyword:
             filters.append(("training_type_name", "like", f"%{keyword}%"))
         response.data = dim_service.read(filters)
-    except KeyError as e:
-        logger.error("get_training_types KeyError: %s", e)
-        response.success = False
-        response.message = "操作失败！" + str(e)
-    except ValueError as e:
-        logger.error("get_training_types ValueError: %s", e)
-        response.success = False
-        response.message = "操作失败！" + str(e)
-    except TypeError as e:
-        logger.error("get_training_types TypeError: %s", e)
-        response.success = False
-        response.message = "操作失败！" + str(e)
     except Exception:
-        logger.exception("get_training_types unexpected error")
         response.success = False
-        response.message = "操作失败！"
+        response.message = safe_error(logger, "get_training_types failed", "查询失败")
     
     return response
 
@@ -365,18 +319,9 @@ async def add_training_plan(
         dim_service.create(data)
         response.message = f"成功添加训练计划 '{name}'"
         logger.info("add_training_plan succeeded: name=%s", name)
-    except ValueError as e:
-        logger.error("add_training_plan ValueError: %s", e)
+    except Exception:
         response.success = False
-        response.message = "失败！" + str(e)
-    except TypeError as e:
-        logger.error("add_training_plan TypeError: %s", e)
-        response.success = False
-        response.message = "失败！" + str(e)
-    except Exception as e:
-        logger.exception("add_training_plan unexpected error")
-        response.success = False
-        response.message = "系统错误！"
+        response.message = safe_error(logger, "add_training_plan failed", "操作失败")
     
     return response
 
@@ -429,14 +374,9 @@ async def update_training_plan(
             return response
         response.message = f"成功更新 '{name}' 的内容"
         logger.info("update_training_plan succeeded: name=%s", name)
-    except ValueError as e:
-        logger.error("update_training_plan ValueError: %s", e)
+    except Exception:
         response.success = False
-        response.message = "失败！" + str(e)
-    except Exception as e:
-        logger.exception("update_training_plan unexpected error")
-        response.success = False
-        response.message = "系统错误！"
+        response.message = safe_error(logger, "update_training_plan failed", "更新失败")
 
     return response
 
@@ -491,17 +431,8 @@ async def get_training_plans(
         logger.info("get_training_plans: names=%s, status=%s, keyword=%s", names, status, keyword)
         dim_service = get_dim_service(db_manager, dimension_table)
         response.data = dim_service.read(filters)
-    except ValueError as e:
-        logger.error("get_training_plans ValueError: %s", e)
+    except Exception:
         response.success = False
-        response.message = "失败！" + str(e)
-    except TypeError as e:
-        logger.error("get_training_plans TypeError: %s", e)
-        response.success = False
-        response.message = "操作失败！" + str(e)
-    except Exception as e:
-        logger.exception("get_training_plans unexpected error")
-        response.success = False
-        response.message = "操作失败！" 
+        response.message = safe_error(logger, "get_training_plans failed", "查询失败") 
     
     return response

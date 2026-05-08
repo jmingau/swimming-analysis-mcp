@@ -34,7 +34,10 @@ from ..utils.elt import (
     to_datetime
 )
 from ..utils.llm import OpenAISwimSegmentParser
+from ..utils.logger import setup_logger, generate_error_id
 from datetime import datetime
+
+logger = setup_logger(__name__)
 
 # ---------------------------------------------------------------------------
 # Result
@@ -142,7 +145,9 @@ class ELTService:
             result.message = f"Processed {result.processed} rows, skipped {result.skipped} rows"
         except Exception as e:
             result.failed = expected_count
-            result.message = str(e)
+            eid = generate_error_id()
+            logger.exception("[%s] upload_raw_sessions failed: %s", eid, e)
+            result.message = f"upload_raw_sessions failed [{eid}]"
         return result
     
     def load_raw_sessions(self, start_date: str, end_date: str,
@@ -361,6 +366,8 @@ class ELTService:
         except Exception as e:
             result.failed = result.processed + result.skipped
             result.last_processed_record_date = None
-            result.message = str(e)
+            eid = generate_error_id()
+            logger.exception("[%s] process_raw_sessions failed: %s", eid, e)
+            result.message = f"process_raw_sessions failed [{eid}]"
 
         return result

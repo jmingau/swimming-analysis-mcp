@@ -27,9 +27,12 @@ from ..utils.metric_calculate import (
     compute_distance_distribution_from_records,
     compute_avg_stroke_distance_from_records
 )
+from ..utils.logger import setup_logger, generate_error_id
 from typing import Generator
 import pandas as pd
 import calendar
+
+logger = setup_logger(__name__)
 
 
 @dataclass
@@ -161,7 +164,9 @@ class WeeklyAggService(AggService):
                 result.message = f"Successfully generated weekly summary from {start_date} to {end_date}."
                 result.message += f"processed {result.processed} rows, skipped {result.skipped} rows."
         except Exception as e:
-            result.message = str(e)
+            eid = generate_error_id()
+            logger.exception("[%s] generate_weekly_summary failed: %s", eid, e)
+            result.message = f"generate_weekly_summary failed [{eid}]"
 
         return result
 
@@ -275,7 +280,9 @@ class MonthlyAggService(AggService):
                 result.message = f"Successfully generated monthly summary from {start_date} to {end_date}."
                 result.message += f" processed {result.processed} rows, skipped {result.skipped} rows."
         except Exception as e:
-            result.message = str(e)
+            eid = generate_error_id()
+            logger.exception("[%s] generate_monthly_summary failed: %s", eid, e)
+            result.message = f"generate_monthly_summary failed [{eid}]"
 
         return result
     
@@ -576,7 +583,9 @@ class PersonalBaselineAggService(AggService):
             
             result = self._check_and_update_pb(best_alternative_records, alternative_keys)
         except Exception as e:
-            result.message = str(e)
+            eid = generate_error_id()
+            logger.exception("[%s] calculate_by_period failed: %s", eid, e)
+            result.message = f"calculate_by_period failed [{eid}]"
 
         return result
 
@@ -622,7 +631,9 @@ class PersonalBaselineAggService(AggService):
 
             result = self._check_and_update_pb(best_alternative_records, alternative_keys)
         except Exception as e:
-            result.message = str(e)
+            eid = generate_error_id()
+            logger.exception("[%s] calculate_by_record_ids failed: %s", eid, e)
+            result.message = f"calculate_by_record_ids failed [{eid}]"
         
         return result
 

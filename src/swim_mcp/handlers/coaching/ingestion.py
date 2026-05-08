@@ -14,7 +14,7 @@ from fastmcp.tools import tool
 from typing_extensions import TypedDict
 from datetime import datetime
 from swim_mcp.services.elt_service import ELTService
-from swim_mcp.utils.logger import setup_logger
+from swim_mcp.utils.logger import setup_logger, generate_error_id, safe_error
 from . import CoachingResponse
 
 logger = setup_logger(__name__, use_stderr=True)
@@ -103,8 +103,9 @@ async def record_swim_session(
     elt_result = elt_service.upload_raw_sessions(swim_sessions, chunk_size=1000)
     response.success = elt_result.success
     if not elt_result.success:
-        logger.error("record_swim_session failed: %s", elt_result.message)
-        response.message = "登记失败！系统错误"
+        eid = generate_error_id()
+        logger.error("[%s] record_swim_session failed: %s", eid, elt_result.message)
+        response.message = f"登记失败 [{eid}]"
     else:
         response.message = "登记成功！" + elt_result.message
         logger.info("record_swim_session completed: %s", elt_result.message)
