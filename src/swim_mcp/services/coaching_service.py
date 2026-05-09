@@ -39,6 +39,7 @@ from ..utils.metric_calculate import (
     get_trend_with_confidence
 )
 from ..db.utils import get_extra_filters
+from ..handlers.coaching import CoachingResponse
 import pandas as pd
 
 
@@ -76,14 +77,7 @@ def _to_datetime(datetime_str: str) -> datetime:
     try:
         return pd.to_datetime(datetime_str)
     except Exception as e:
-        raise ValueError(f"Cannot parse datetime: {datetime_str}")
-
-
-def _normalize_date(date: str) -> str:
-    """
-    Normalize date string to YYYY-MM-DD.
-    """
-    return _to_datetime(date).strftime("%Y-%m-%d")
+        raise ValueError(f"输入的日期格式不支持: {datetime_str}！建议: YYYY-MM-DD")
 
 
 def _calculate_query_period_days(period_start: str, period_end: str) -> tuple[str,str,int]:
@@ -99,11 +93,23 @@ def _calculate_query_period_days(period_start: str, period_end: str) -> tuple[st
     """
     start_date = _to_datetime(period_start).date()
     end_date = _to_datetime(period_end).date()
+    if start_date > end_date:
+        raise ValueError(f"开始日期不能大于结束日期！{start_date} > {end_date}")
     
     # 计算天数差（包含结束日）
     delta = (end_date - start_date).days + 1
     
     return start_date.strftime("%Y-%m-%d"), end_date.strftime("%Y-%m-%d"), delta
+
+
+def _check_normalize_date_range(start_date: str, end_date: str) -> tuple[str, str]:
+    start = _to_datetime(start_date).date()
+    end = _to_datetime(end_date).date()
+    if start > end:
+        raise ValueError(f"开始日期不能大于结束日期！{start} > {end}")
+    
+    return start.strftime("%Y-%m-%d"), end.strftime("%Y-%m-%d")
+
 
 # ---------------------------------------------------------------------------
 # Metrics
@@ -258,7 +264,7 @@ class CoachingService:
         stroke: str,
         start_date: str,
         end_date: str
-    ) -> StrokePerformance:
+    ) -> CoachingResponse:
         """
         Returns a complete, pre-interpreted performance picture for one stroke
         over a given date range.
@@ -268,16 +274,24 @@ class CoachingService:
             start_date: Start date (YYYY-MM-DD)
             end_date: End date (YYYY-MM-DD)
         Returns:
-                StrokePerformance
+            CoachingResponse
         Raises:
-            ValueError: Invalid stroke
+            Exception
         """
+        result = CoachingResponse(success=True, data=None, message=f"成功获取泳姿`{stroke}`的表现数据")
         swim_style = self._query_swim_style(stroke)
         if not swim_style:
-            raise ValueError(f"Invalid stroke: {stroke}")
-        start_date = _normalize_date(start_date)
-        end_date = _normalize_date(end_date)
-        performance = StrokePerformance(**{
+            result.success = False
+            result.message= f"没有可查询的泳姿: {stroke}"
+            return result
+        try:
+            start_date, end_date = _check_normalize_date_range(start_date, end_date)
+        except ValueError as e:
+            result.success = False
+            result.message = str(e)
+            return result
+        
+        result.data = StrokePerformance(**{
             "query_period_start": start_date,
             "query_period_end": end_date,
             "stroke": stroke,
@@ -300,9 +314,9 @@ class CoachingService:
             conditions = [
                 FactSwimTraining.style_id == sessions[0]["style_id"]
             ]
-            performance = self._agg_stroke_performance(sessions,start_date,end_date)
+            result.data = self._agg_stroke_performance(sessions,start_date,end_date)
         
-        return performance
+        return result
     
     def _query_swim_style(self, stroke: str) -> DimSwimStyles | None:
         """
@@ -437,7 +451,7 @@ class CoachingService:
         training_type_name: str,
         start_date: str,
         end_date: str
-    ) -> TrainingTypePerformance:
+    ) -> CoachingResponse:
         """
         Returns a complete, pre-interpreted performance picture for a training
         type over a given date range.
@@ -447,17 +461,22 @@ class CoachingService:
             start_date: Start date (YYYY-MM-DD)
             end_date: End date (YYYY-MM-DD)
         Returns:
-            TrainingTypePerformance
+            CoachingResponse
         Raises:
-            ValueError: Invalid training type
+            Exception
         """
+        result = CoachingResponse(success=True, data=None, message=f"成功获取训练类型`{training_type_name}`的表现数据")
         training_type = self._query_training_type(training_type_name)  
         if not training_type:
-            raise ValueError(f"Invalid training type: {training_type_name}")
+            result = CoachingResponse(success=False, data=None, message=f"无效的训练类型: {training_type_name}")
+            return result
+        try:
+            start_date, end_date = _check_normalize_date_range(start_date, end_date)
+        except ValueError as e:
+            result = CoachingResponse(success=False, data=None, message=str(e))
+            return result
         
-        start_date = _normalize_date(start_date)
-        end_date = _normalize_date(end_date)
-        performance = TrainingTypePerformance(**{
+        result.data = TrainingTypePerformance(**{
             "query_period_start": start_date,
             "query_period_end": end_date,
             "training_type": training_type_name,
@@ -481,9 +500,9 @@ class CoachingService:
         sessions = self._query_training_sessions(conditions)
         if sessions:
             dominant_zones = self._query_dominant_zone(start_date, end_date, conditions)
-            performance = self._agg_training_type_performance(sessions,dominant_zones,start_date,end_date)
+            result.data = self._agg_training_type_performance(sessions,dominant_zones,start_date,end_date)
         
-        return performance
+        return result
     
     def _query_training_type(self, training_type_name: str) -> DimTrainingTypes | None:
         """Query training type"""
@@ -534,7 +553,7 @@ class CoachingService:
         training_plan_name: str,
         start_date: str | None = None,
         end_date: str | None = None
-    ) -> TrainingPlanPerformance:
+    ) -> CoachingResponse:
         """
         Returns a complete, pre-interpreted performance picture for a training
         plan over a given date range.
@@ -544,17 +563,24 @@ class CoachingService:
             start_date: Start date (YYYY-MM-DD) or None for plan start date
             end_date: End date (YYYY-MM-DD) or None for plan end date or current date
         Returns:
-            TrainingPlanPerformance
+            CoachingResponse
         Raises:
-            ValueError: Invalid training plan
+            Exception
         """
+        result = CoachingResponse(success=True, data=None, message=f"成功获取训练计划`{training_plan_name}`的表现数据")
         training_plan = self._query_training_plan(training_plan_name)
         if not training_plan:
-            raise ValueError(f"Invalid training plan: {training_plan_name}")
+            result = CoachingResponse(success=False, data=None, message=f"无效的训练计划: {training_plan_name}")
+            return result
         
         start_date = start_date or training_plan.start_date
         end_date = end_date or training_plan.end_date or datetime.now().strftime("%Y-%m-%d")
-        start_date, end_date, days = _calculate_query_period_days(start_date, end_date)
+        try:
+            start_date, end_date, days = _calculate_query_period_days(start_date, end_date)
+        except ValueError as e:
+            result = CoachingResponse(success=False, data=None, message=str(e))
+            return result
+        
         performance=TrainingPlanPerformance(**{
             "training_plan": training_plan_name,
             "plan_status": training_plan.plan_status,
@@ -600,7 +626,8 @@ class CoachingService:
                     }
                 )
 
-        return performance
+        result.data = performance
+        return result
     
     def _query_training_plan(self, training_plan_name: str) -> DimTrainingPlans | None:
         """Query training plan"""

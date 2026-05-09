@@ -256,3 +256,17 @@ def _line_meets_level(line_upper: str, min_level_num: int) -> bool:
         if f" - {lvl_name} - " in line_upper:
             return getattr(logging, lvl_name) >= min_level_num
     return False  # unparseable line, skip
+
+
+def log_response(logger: logging.Logger, success: bool, message: str):
+    """
+    Log a response from a MCP handler.
+    This is a convenience function for MCP handlers to log their responses.
+
+    Args:
+        logger: Logger instance to use.
+        success: If ``False``, log the response as an warning.
+        message: Response message.
+    """
+    _level = [logging.WARNING, logging.INFO]
+    logger.log(_level[success], message)

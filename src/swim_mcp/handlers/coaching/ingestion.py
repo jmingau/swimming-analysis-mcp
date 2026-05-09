@@ -14,7 +14,7 @@ from fastmcp.tools import tool
 from typing_extensions import TypedDict
 from datetime import datetime
 from swim_mcp.services.elt_service import ELTService
-from swim_mcp.utils.logger import setup_logger, generate_error_id, safe_error
+from swim_mcp.utils.logger import setup_logger, safe_error
 from . import CoachingResponse
 
 logger = setup_logger(__name__, use_stderr=True)

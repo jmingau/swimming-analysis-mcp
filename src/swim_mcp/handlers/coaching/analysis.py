@@ -7,7 +7,7 @@ from fastmcp import Context
 from fastmcp.tools import tool
 from swim_mcp.services.coaching_service import CoachingService
 from swim_mcp.utils.elt import to_datetime
-from swim_mcp.utils.logger import setup_logger, safe_error
+from swim_mcp.utils.logger import setup_logger, safe_error, log_response
 from datetime import timedelta
 from typing import List, Tuple, Any, Literal
 from swim_mcp.utils.pagination import create_page_token, validate_and_extract_page_token
@@ -68,24 +68,25 @@ async def query_swimming_performance(
             return response
 
     db_manager = ctx.lifespan_context.db
-    with db_manager.read_session() as session:
-        service = CoachingService(session)
-        try:
+    try:
+        with db_manager.read_session() as session:
+            service = CoachingService(session)
             if performance_type == "stroke":
-                response.data = service.get_stroke_performance(name, start_date, end_date)
+                response = service.get_stroke_performance(name, start_date, end_date)
+                log_response(logger, response.success, response.message)
             elif performance_type == "training_type":
-                response.data = service.get_training_type_performance(name, start_date, end_date)
+                response = service.get_training_type_performance(name, start_date, end_date)
+                log_response(logger, response.success, response.message)
             elif performance_type == "training_plan":
-                response.data = service.get_training_plan_performance(name, start_date, end_date)
+                response = service.get_training_plan_performance(name, start_date, end_date)
+                log_response(logger, response.success, response.message)
             else:
                 response.success = False
                 response.message = f"查询失败！不支持的类型：{performance_type}"
-                logger.error("query_swimming_performance: unsupported type=%s", performance_type)
-            if response.success:
-                logger.info("query_swimming_performance succeeded")
-        except Exception:
-            response.success = False
-            response.message, response.error_id = safe_error(logger, "query_swimming_performance failed", "查询失败")
+                logger.warning(response.message)
+    except Exception:
+        response.success = False
+        response.message, response.error_id = safe_error(logger, "query_swimming_performance failed", "查询失败")
 
     return response
 
@@ -113,18 +114,31 @@ async def query_swimming_summary(
             "summary_type": 汇总信息列表
         }
     """
+    from swim_mcp.services.coaching_service import SUMMARY_TYPE_MAP
+
     response = CoachingResponse(success=True, data=None, message="查询成功")
     logger.info(
         "query_swimming_summary: type=%s, start=%s, end=%s",
         summary_type, start_date, end_date,
     )
-    start = to_datetime(start_date)
-    if end_date is None:
-        if summary_type == "weekly_summary":
-            end_date = (start + timedelta(days=6)).strftime("%Y-%m-%d")
-        else:
-            end_date = start_date
-    end = to_datetime(end_date)
+    if summary_type not in SUMMARY_TYPE_MAP:
+        response.success = False
+        response.message = f"查询失败！不支持的汇总类型：{summary_type}"
+        logger.warning("query_swimming_summary: invalid summary_type (%s)", summary_type)
+        return response
+    try:
+        start = to_datetime(start_date)
+        if end_date is None:
+            if summary_type == "weekly_summary":
+                end_date = (start + timedelta(days=6)).strftime("%Y-%m-%d")
+            else:
+                end_date = start_date
+        end = to_datetime(end_date)
+    except ValueError:
+        response.success = False
+        response.message = "输入日期格式错误！建议使用 YYYY-MM-DD 格式"
+        log_response(logger, response.success, response.message)
+        return response
     if start > end:
         response.success = False
         response.message = f"查询失败！查询的开始时间不能大于结束日期：{start_date} > {end_date}"
@@ -149,18 +163,18 @@ async def query_swimming_summary(
             return response
     
     db_manager = ctx.lifespan_context.db
-    with db_manager.read_session() as session:
-        service = CoachingService(session)
-        try:
+    try:
+        with db_manager.read_session() as session:
+            service = CoachingService(session)
             response.data = {summary_type: service.query_swimming_summary(
                 summary_type,
                 start_date,
                 end_date
             )}
             logger.info("query_swimming_summary succeeded")
-        except Exception:
-            response.success = False
-            response.message, response.error_id = safe_error(logger, "query_swimming_summary failed", "查询失败")
+    except Exception:
+        response.success = False
+        response.message, response.error_id = safe_error(logger, "query_swimming_summary failed", "查询失败")
 
     return response
 
@@ -223,21 +237,21 @@ async def get_swim_records(
     
     # 解析分页 token
     offset = 0
-    if page_token:
-        is_valid, extracted_offset, _ = validate_and_extract_page_token(
-            page_token, query_params
-        )
-        if not is_valid:
-            response.success = False
-            response.message = "分页令牌无效或已过期，请重新查询"
-            logger.warning("get_swim_records: invalid page_token")
-            return response
-        offset = extracted_offset
+    try:
+        if page_token:
+            is_valid, extracted_offset, _ = validate_and_extract_page_token(
+                page_token, query_params
+            )
+            if not is_valid:
+                response.success = False
+                response.message = "分页令牌无效或已过期，请重新查询"
+                logger.warning("get_swim_records: invalid page_token")
+                return response
+            offset = extracted_offset
 
-    db_manager = ctx.lifespan_context.db
-    with db_manager.read_session() as session:
-        service = CoachingService(session)
-        try:
+        db_manager = ctx.lifespan_context.db
+        with db_manager.read_session() as session:
+            service = CoachingService(session)
             records, has_more = service.get_swimming_records(
                 start_date,
                 end_date,
@@ -262,9 +276,9 @@ async def get_swim_records(
             response.data = result
             logger.info("get_swim_records succeeded: %d records, has_more=%s", len(records), has_more)
             
-        except Exception:
-            response.success = False
-            response.message, response.error_id = safe_error(logger, "get_swim_records failed", "查询失败")
+    except Exception:
+        response.success = False
+        response.message, response.error_id = safe_error(logger, "get_swim_records failed", "查询失败")
 
     return response
 
@@ -311,37 +325,38 @@ async def get_swim_records_by_ids(
         logger.warning("get_swim_records_by_ids: too many ids: %d", len(record_numbers))
         return response
 
-    page_size = max(1, min(page_size, 100))
+    try:
+        page_size = max(1, min(page_size, 100))
 
-    # ID 预处理：去重并排序（按 record_number 即时间顺序）
-    sorted_ids = sorted(set(record_numbers))
-    total_count = len(sorted_ids)
+        # ID 预处理：去重并排序（按 record_number 即时间顺序）
+        sorted_ids = sorted(set(record_numbers))
+        total_count = len(sorted_ids)
 
-    # 解析分页偏移
-    offset = 0
-    if page_token:
-        query_params = {"record_numbers": record_numbers}  # 用于 token 验证（可选）
-        is_valid, extracted_offset, _ = validate_and_extract_page_token(
-            page_token, query_params
-        )
-        if not is_valid:
-            response.success = False
-            response.message = "分页令牌无效或已过期，请重新查询"
-            logger.warning("get_swim_records_by_ids: invalid page_token")
+        # 解析分页偏移
+        offset = 0
+        if page_token:
+            query_params = {"record_numbers": record_numbers}  # 用于 token 验证（可选）
+            is_valid, extracted_offset, _ = validate_and_extract_page_token(
+                page_token, query_params
+            )
+            if not is_valid:
+                response.success = False
+                response.message = "分页令牌无效或已过期，请重新查询"
+                logger.warning("get_swim_records_by_ids: invalid page_token")
+                return response
+            offset = extracted_offset
+
+        # 截取当前页需要的 ID 子集
+        page_ids = sorted_ids[offset : offset + page_size]
+        if not page_ids:
+            response.data = {"records": [], "has_more": False}
             return response
-        offset = extracted_offset
 
-    # 截取当前页需要的 ID 子集
-    page_ids = sorted_ids[offset : offset + page_size]
-    if not page_ids:
-        response.data = {"records": [], "has_more": False}
-        return response
-
-    # 查询后端
-    db_manager = ctx.lifespan_context.db
-    with db_manager.read_session() as session:
-        service = CoachingService(session)
-        try:
+        # 查询后端
+        db_manager = ctx.lifespan_context.db
+        with db_manager.read_session() as session:
+            service = CoachingService(session)
+       
             # 后端方法：查询指定 ID 列表的记录详情
             records = service.get_swim_records_by_ids(page_ids)
 
@@ -360,9 +375,9 @@ async def get_swim_records_by_ids(
 
             response.data = result_data
             logger.info("get_swim_records_by_ids succeeded: %d records, has_more=%s", len(records), has_more)
-        except Exception:
-            response.success = False
-            response.message, response.error_id = safe_error(logger, "get_swim_records_by_ids failed", "查询失败")
+    except Exception:
+        response.success = False
+        response.message, response.error_id = safe_error(logger, "get_swim_records_by_ids failed", "查询失败")
 
     return response
 
@@ -411,21 +426,21 @@ async def get_swim_records_segments(
     
     # 解析分页 token
     offset = 0
-    if page_token:
-        is_valid, extracted_offset, _ = validate_and_extract_page_token(
-            page_token, query_params
-        )
-        if not is_valid:
-            response.success = False
-            response.message = "分页令牌无效或已过期，请重新查询"
-            logger.warning("get_swim_records_segments: invalid page_token")
-            return response
-        offset = extracted_offset
+    try:
+        if page_token:
+            is_valid, extracted_offset, _ = validate_and_extract_page_token(
+                page_token, query_params
+            )
+            if not is_valid:
+                response.success = False
+                response.message = "分页令牌无效或已过期，请重新查询"
+                logger.warning("get_swim_records_segments: invalid page_token")
+                return response
+            offset = extracted_offset
 
-    db_manager = ctx.lifespan_context.db
-    with db_manager.read_session() as session:
-        service = CoachingService(session)
-        try:
+        db_manager = ctx.lifespan_context.db
+        with db_manager.read_session() as session:
+            service = CoachingService(session)
             records, has_more = service.get_swimming_records_segments(
                 record_ids=record_numbers,
                 limit=page_size,
@@ -447,9 +462,9 @@ async def get_swim_records_segments(
             response.data = result
             logger.info("get_swim_records_segments succeeded: %d records, has_more=%s", len(records), has_more)
             
-        except Exception:
-            response.success = False
-            response.message, response.error_id = safe_error(logger, "get_swim_records_segments failed", "查询失败")
+    except Exception:
+        response.success = False
+        response.message, response.error_id = safe_error(logger, "get_swim_records_segments failed", "查询失败")
 
     return response
 
@@ -503,21 +518,21 @@ async def get_swim_best_records(
     
     # 解析分页 token
     offset = 0
-    if page_token:
-        is_valid, extracted_offset, _ = validate_and_extract_page_token(
-            page_token, query_params
-        )
-        if not is_valid:
-            response.success = False
-            response.message = "分页令牌无效或已过期，请重新查询"
-            logger.warning("get_swim_best_records: invalid page_token")
-            return response
-        offset = extracted_offset
+    try:
+        if page_token:
+            is_valid, extracted_offset, _ = validate_and_extract_page_token(
+                page_token, query_params
+            )
+            if not is_valid:
+                response.success = False
+                response.message = "分页令牌无效或已过期，请重新查询"
+                logger.warning("get_swim_best_records: invalid page_token")
+                return response
+            offset = extracted_offset
 
-    db_manager = ctx.lifespan_context.db
-    with db_manager.read_session() as session:
-        service = CoachingService(session)
-        try:
+        db_manager = ctx.lifespan_context.db
+        with db_manager.read_session() as session:
+            service = CoachingService(session)
             records, has_more, next_offset = service.get_personal_baseline_metrics(
                 strokes=strokes,
                 pool_length=pool_length,
@@ -541,8 +556,8 @@ async def get_swim_best_records(
             response.data = result
             logger.info("get_swim_best_records succeeded: %d records, has_more=%s", len(records), has_more)
             
-        except Exception:
-            response.success = False
-            response.message, response.error_id = safe_error(logger, "get_swim_best_records failed", "查询失败")
+    except Exception:
+        response.success = False
+        response.message, response.error_id = safe_error(logger, "get_swim_best_records failed", "查询失败")
 
     return response

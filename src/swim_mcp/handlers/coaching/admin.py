@@ -299,14 +299,20 @@ async def add_training_plan(
     response = CoachingResponse(success=True, data=None, message="操作成功")
     db_manager = ctx.lifespan_context.db
     dimension_table = "swim_train_plan"
-    data = [{
-        "training_plan_name": name,
-        "plan_status": status,
-        "start_date": to_datetime(start_at).date(),
-        "end_date": to_datetime(end_at).date() if end_at else None,
-        "weeks": plan_week,
-        "description": description,
-    }]
+    try:
+        data = [{
+            "training_plan_name": name,
+            "plan_status": status,
+            "start_date": to_datetime(start_at).date(),
+            "end_date": to_datetime(end_at).date() if end_at else None,
+            "weeks": plan_week,
+            "description": description,
+        }]
+    except ValueError as e:
+        response.success = False
+        response.message = "输入日期格式错误！建议使用 YYYY-MM-DD 格式"
+        logger.warning("add_training_plan: invalid date format: %s", e)
+        return response
     try:
         logger.info("add_training_plan: name=%s, status=%s", name, status)
         dim_service = get_dim_service(db_manager, dimension_table)
