@@ -2,7 +2,7 @@
 Raw data schema models
 Contains models for the raw_data schema
 """
-from sqlalchemy import Column, String, Integer, SmallInteger, CHAR, TIMESTAMP, Float, UniqueConstraint
+from sqlalchemy import Column, String, Integer, SmallInteger, CHAR, DateTime, Float, UniqueConstraint
 from sqlalchemy.sql import func
 from .base import RawData
 
@@ -17,7 +17,7 @@ class RawPersonalSwimmingData(RawData):
     )
     
     id = Column(Integer, primary_key=True, autoincrement=True, comment='表ID,主键')
-    record_date = Column(TIMESTAMP(6), nullable=False, comment='记录日期,格式：YYYY-MM-DD HH:MM:SS')
+    record_date = Column(DateTime, nullable=False, comment='记录日期,格式：YYYY-MM-DD HH:MM:SS')
     swimming_style = Column(String(20), nullable=False, comment='泳姿名称')
     medley_style = Column(String(50), comment='混合泳姿名称')
     training_type = Column(String(50), comment='训练项目名称')
@@ -43,7 +43,7 @@ class RawPersonalSwimmingData(RawData):
     temperature = Column(SmallInteger, comment="水温,单位摄氏度")
     personal_feeling = Column(String(200), comment="个人感觉")
     remark = Column(String(2000), comment="其他信息")
-    created_at = Column(TIMESTAMP(6), default=func.current_timestamp(), comment='创建时间')
+    created_at = Column(DateTime, default=func.current_timestamp(), comment='创建时间')
 
 
 __all__ = [
