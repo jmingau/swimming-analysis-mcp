@@ -96,7 +96,7 @@ swimming-analysis-mcp/
 │   │       ├── tools/           # MCP Tools
 │   │       ├── resources/       # MCP Resources
 │   │       └── prompts/         # MCP Prompts
-│   ├── cli/                     # 命令行工具
+│   ├── skills/                  # 工具的Agent SKILLS
 │   └── utils/                   # 工具函数
 ├── tests/                       # 测试文件
 └── scripts/                     # 工具脚本
@@ -151,11 +151,9 @@ uv lock --upgrade
 ```bash
 # 使用 uv run 运行 Python 脚本
 uv run python scripts/init_db.py
-uv run python scripts/seed_data.py
 
 # 或使用 make 命令
 make init-db
-make seed
 ```
 
 ## UV 的优势
