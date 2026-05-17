@@ -97,6 +97,8 @@ swimming-analysis-mcp/
 │   │       ├── resources/       # MCP Resources
 │   │       └── prompts/         # MCP Prompts
 │   ├── skills/                  # 工具的Agent SKILLS
+│   │   └── swim_coach/          # swim_coach的 Agent SKILLS
+│   ├── api/                     # API 接口模块
 │   └── utils/                   # 工具函数
 ├── tests/                       # 测试文件
 └── scripts/                     # 工具脚本
