@@ -8,7 +8,35 @@ import enum
 # ============================================
 # Raw Data Schema Enums
 # ============================================
-# (Currently no enums for raw_data schema)
+class RawDataSourceEnum(str, enum.Enum):
+    """Raw data source categories"""
+    AUTO = 'auto_parse'
+    MANUAL = 'manual'
+
+    def __str__(self):
+        return self.value
+    
+class RawFileTypeEnum(str, enum.Enum):
+    """Raw data file type categories"""
+    FIT = 'FIT'
+    JSON = 'JSON'
+
+    def __str__(self):
+        return self.value
+
+
+class ParseStatusEnum(str, enum.Enum):
+    """Parse status categories"""
+    PENDING = '待解析'
+    PARSED = '已解析'
+    ERROR = '解析错误'
+
+
+class ConfirmStatusEnum(str, enum.Enum):
+    """Confirm status categories"""
+    PENDING = '待确认'
+    CONFIRMED = '已确认'
+    REJECTED = '拒绝'
 
 
 # ============================================

@@ -16,6 +16,7 @@ dependencies = [
     "pandas>=3.0.0,<4",
     "openai>=2.29.0",
     "fastapi>=0.136.1",
+    "python-fitparse>=2.1.6",
 ]
 
 [project.optional-dependencies]
@@ -63,6 +64,12 @@ lint = [
 docs = [
     "mkdocs>=1.5.0",
     "mkdocs-material>=9.0.0",
+]
+
+# API 服务（文件上传等）
+api = [
+    "uvicorn[standard]>=0.34.0",
+    "python-multipart>=0.0.20",
 ]
 
 [build-system]
