@@ -1,5 +1,6 @@
 from sqlalchemy import create_engine, Engine, text
 from sqlalchemy.orm import sessionmaker, Session
+from sqlalchemy.pool import StaticPool
 from contextlib import contextmanager
 from typing import Optional, Dict, Any, Generator
 import logging
@@ -66,8 +67,10 @@ class DatabaseManager:
         if connect_args:
             kwargs["connect_args"] = connect_args
 
-        # SQLite doesn't support pool_size / max_overflow
-        if "sqlite" not in engine_cfg.uri:
+        if engine_cfg.uri == "sqlite:///:memory:":
+            kwargs["poolclass"] = StaticPool
+            kwargs.setdefault("connect_args", {}).update({"check_same_thread": False})
+        elif "sqlite" not in engine_cfg.uri:
             kwargs["pool_size"] = engine_cfg.pool_size
             kwargs["max_overflow"] = engine_cfg.max_overflow
 

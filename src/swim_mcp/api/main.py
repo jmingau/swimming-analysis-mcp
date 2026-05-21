@@ -11,14 +11,18 @@ Run with::
 ..  or via the project's Makefile (if configured).
 """
 import os
+from datetime import datetime
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, File, HTTPException, UploadFile, status
+from pydantic import BaseModel
 
 from ..db.engine import DatabaseManager
 from ..utils.logger import generate_error_id, setup_logger
 from .deps import get_current_user, get_db
+from ..services.api.raw_file_service import RawFileUploadService
 from ..services.raw_parser import get_raw_file_parser, RawFileNotSupportedError, RawFileInvalidError
+from ..services.api.raw_session_service import RawSessionUploadService
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -49,6 +53,33 @@ app = FastAPI(
     description=description,
 )
 
+class SwimSessionInput(BaseModel):
+    record_date: datetime
+    swimming_style: str
+    medley_style: str | None = None
+    training_type: str | None = None
+    training_plan: str | None = None
+    duration: str
+    distance: int
+    pool_length: str
+    average_pace: str
+    stroke_rate: int | None = None
+    stroke_distance: int | None = None
+    stroke_count: int | None = None
+    calorie_burnt: int
+    average_heart_rate: int
+    max_heart_rate: int
+    min_heart_rate: int
+    swolf: int | None = None
+    heart_rate_zone_distribution: str
+    moving_time: str | None = None
+    rest_time: str | None = None
+    tss: int
+    epoc: int
+    pte: float
+    temperature: int
+    personal_feeling: str | None = None
+    remark: str | None = None
 
 # ── Health ────────────────────────────────────────────────────────────────────
 
@@ -128,21 +159,30 @@ async def upload_file(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"解析文件元数据失败 [{eid}]",
         )
-    # ── 3. 去重检查 ─────────────────────────────────────────────────────
-    from ..db.models import RawDataFileMetadata
-    from sqlalchemy import select
+
+    if not getattr(file_meta, "swim_record_date", None):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="无法提取文件记录日期，无法进行上传去重检查。",
+        )
+
+    upload_service = RawFileUploadService(RAW_FILE_LAYER_DIR)
 
     with db.write_session() as session:
-        existing = session.execute(
-            select(RawDataFileMetadata).where(
-                RawDataFileMetadata.file_hash == file_meta.file_hash
-            )
-        ).scalar_one_or_none()
+        existing = upload_service.find_existing_metadata(
+            session,
+            file_owner=file_owner,
+            swim_record_date=file_meta.swim_record_date,
+            file_type=file_meta.file_type,
+        )
 
-        if existing:
+        if existing and existing.file_hash == file_meta.file_hash:
             logger.info(
-                "Duplicate upload detected: hash=%s, existing file_id=%d",
-                file_meta.file_hash[:16], existing.file_id,
+                "Duplicate upload detected by owner/date/hash: owner=%s date=%s hash=%s existing_file_id=%s",
+                file_owner,
+                file_meta.swim_record_date,
+                file_meta.file_hash[:16],
+                existing.file_id,
             )
             return {
                 "success": True,
@@ -151,42 +191,77 @@ async def upload_file(
                 "file_name": existing.file_name,
                 "file_hash": existing.file_hash,
                 "file_size": existing.file_size,
-                "storage_path": existing.file_path,
             }
 
-        # ── 4. 存储文件 ──────────────────────────────────────────────────
-        # 目录结构：raw_file_layer/{yyyy}/{filename}
-        year_dir = file_meta.swim_record_date.strftime("%Y")
-        dest_dir = Path(RAW_FILE_LAYER_DIR) / year_dir
-        dest_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            storage_path, safe_name = upload_service.save_uploaded_file(
+                content,
+                file_meta,
+                file_owner,
+            )
+        except Exception as e:
+            eid = generate_error_id()
+            logger.exception("[%s] Failed to save uploaded file '%s'", eid, filename)
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"保存文件失败 [{eid}]",
+            )
 
-        # 避免同名覆盖：在哈希前缀插入文件名
-        safe_name = f"{file_meta.swim_record_date.strftime("%Y-%m-%dT%H%M%S")}_{file_owner}.{file_meta.file_type.lower()}"
-        dest_path = dest_dir / safe_name
-        dest_path.write_bytes(content)
-
-        storage_path = f"{year_dir}/{safe_name}"
-        logger.info("File stored: %s (%d bytes, hash=%s)", storage_path, 
-                    file_meta.file_size, 
-                    file_meta.file_hash[:16])
-
-        # ── 5. 写入元数据表 ──────────────────────────────────────────────
-        record = RawDataFileMetadata(
-            file_name=safe_name,
-            file_path=storage_path,
+        record = upload_service.upsert_file_metadata(
+            session,
+            file_meta=file_meta,
             file_owner=file_owner,
-            **file_meta.to_dict(),
+            storage_path=storage_path,
+            file_name=safe_name,
         )
-        session.add(record)
-        session.flush()  # 获取 file_id
-        new_id = record.file_id
+
+        file_id = record.file_id
 
     return {
         "success": True,
         "duplicate": False,
-        "file_id": new_id,
+        "file_id": file_id,
         "file_name": safe_name,
         "file_hash": file_meta.file_hash,
         "file_size": file_meta.file_size,
-        "storage_path": storage_path,
+    }
+
+
+@app.post("/api/v1/data/upload")
+async def upload_raw_sessions(
+    swim_sessions: list[SwimSessionInput],
+    file_owner: str = Depends(get_current_user),
+    db: DatabaseManager = Depends(get_db),
+):
+    """Upload raw swim session records.
+
+    This endpoint mirrors the MCP `record_swim_session` tool behavior so
+    clients can switch from MCP tool calls to direct REST uploads.
+    """
+    if not swim_sessions:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="上传的数据不能为空。",
+        )
+
+    upload_service = RawSessionUploadService(db)
+    try:
+        result = upload_service.upload_raw_sessions(
+            [session.model_dump() for session in swim_sessions],
+            chunk_size=1000,
+        )
+    except Exception as e:
+        eid = generate_error_id()
+        logger.exception("[%s] Raw session upload failed by %s", eid, file_owner)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"数据上传失败 [{eid}]",
+        )
+
+    return {
+        "success": result.success,
+        "message": result.message,
+        "processed": result.processed,
+        "skipped": result.skipped,
+        "failed": result.failed,
     }
