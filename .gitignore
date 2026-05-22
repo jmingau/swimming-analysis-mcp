@@ -39,6 +39,7 @@ logs/*
 # Document files
 docs/*
 !docs/.gitkeep
+!docs/*.md
 
 # IDEs
 .vscode/

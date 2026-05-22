@@ -613,8 +613,9 @@ class JsonRawFileParser(RawFileParser):
             "remark":  MappingColumn("Notes")
         }
         session = {"file_id": self.file_id, "source_type": RawFileTypeEnum.JSON.value}
-        session.update(activity_window)
         session.update(self._extract(log_header, extract_map))
+        # 后使用活动统计窗口数据更新会话数据，确保技术指标数据的正确提取，虽然活动统计的用时有可能会小一位小数点，但影响不大。
+        session.update(activity_window)
         session["rest_time"] = _format_seconds(session["duration_seconds"] - session.get("moving_time", 0))
 
         return session
