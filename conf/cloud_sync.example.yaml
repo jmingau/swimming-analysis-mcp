@@ -1,0 +1,49 @@
+# Cloud sync configuration for swim data ingestion.
+#
+# Use this example to create a project-specific config at conf/cloud_sync.yaml.
+# Supported sections:
+#   - active_driver: the driver key to use from drivers
+#   - raw_file_layer_dir: local raw file layer base directory
+#   - file_owner: default owner used for file uploads
+#   - sync.interval_seconds: polling interval in seconds for continuous mode
+#   - drivers: named cloud driver definitions
+
+development:
+  active_driver: baiduyun
+  file_owner: swim_baidu
+  raw_file_layer_dir: data/raw_files
+  sync:
+    interval_seconds: 300
+  drivers:
+    baiduyun:
+      type: baiduyun
+      module: swim_mcp.services.cloud.baiduyun
+      class: BaiduPanDriver
+      options:
+        remote_dir: /apps/swim_data/incoming
+        app_id: 250528
+        cookie_file: ~/.cache/baidu_pan_cookies.json
+        bduss: ""
+        stoken: ""
+        pc_login_user: ""
+        login_union: ""
+
+# production:
+#   active_driver: baiduyun
+#   file_owner: swim_baidu
+#   raw_file_layer_dir: /var/lib/swim/data/raw_files
+#   sync:
+#     interval_seconds: 300
+#   drivers:
+#     baiduyun:
+#       type: baiduyun
+#       module: swim_mcp.services.cloud.baiduyun
+#       class: BaiduPanDriver
+#       options:
+#         remote_dir: /apps/swim_data/incoming
+#         app_id: 250528
+#         cookie_file: /var/lib/swim/.cache/baidu_pan_cookies.json
+#         bduss: ""
+#         stoken: ""
+#         pc_login_user: ""
+#         login_union: ""

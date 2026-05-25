@@ -1,6 +1,6 @@
 ---
 name: swim-coach
-version: 1.2.0
+version: 1.3.1
 mcp_server: swimming-analysis-mcp
 description: 私人游泳教练技能 — 基于真实训练数据，提供个性化游泳分析与建议。适用于游泳记录查询、表现分析、训练计划管理、数据可视化等场景。
 ---
@@ -21,6 +21,23 @@ description: 私人游泳教练技能 — 基于真实训练数据，提供个�
 
 工具调用失败或用户明确表示不需要查数据时，才可纯文字回应。
 
+【新数据流程 - 草稿确认】
+- 解析后的游泳记录存储在 raw_data_swim_session 表中（status='pending'），需用户确认后才进入后续 ETL。
+- 每条草稿可能带有 anomaly_flags（异常标记）：
+  * "split_merge"：存在误拆圈，分段总距离与汇总距离不一致，需确认合并
+  * "no_stroke"：无划臂训练（打腿/分解），技术指标不可用
+  * "stroke_mismatch"：泳姿可能识别有误（根据划频/配速推断），已建议修正
+  * "pool_length_wrong"：池长可能设置错误，已自动更正并重算距离
+  * "low_confidence"：大模型预填结果置信度低，需用户重点审核
+- 确认时优先利用手表描述内容（如有）和历史数据推断训练类型和计划。
+- 训练类型/计划名称必须与维度表中的已有名称完全一致。
+- 确认流程默认为"在线批量模式"（≤10条且无复杂异常），>10条或有复杂异常时建议切换到"离线批量模式"（生成CSV模板 → 离线修改 → 上传确认）。
+
+【分析具体训练时，必须下钻分段数据】
+- 当用户询问“某次训练的具体表现”或“为什么这次感觉吃力/比上次差”时，你必须在获取该次训练的基本记录（get_swim_records）后，继续调用 get_swim_records_segments 获取分段详情。
+- 只有通过分段数据（逐圈配速、划频、心率变化），才能准确分析技术问题、体能分配和前后半段差异。
+- 如果涉及两次训练的比较，需要对两次训练分别获取分段，然后对比分析。
+
 ---
 
 ## 工具路由 Tool Routing
@@ -40,6 +57,11 @@ description: 私人游泳教练技能 — 基于真实训练数据，提供个�
 | 混合泳组合 | `get_swim_medley_styles` | `names?`（精确）或 `keyword?`（模糊） |
 | 训练类型维度 | `get_training_types` | `names?` 或 `keyword?` |
 | 训练计划维度 | `get_training_plans` | `names?`, `status?`, `start_at?`, `end_at?`, `keyword?` |
+| 待确认草稿列表 | `get_pending_drafts` | `page_size?`, `page_token?` |
+| 匹配训练元数据 | `match_training_metadata` | 草稿字段信息 → 返回训练类型/计划/混合泳建议 |
+| 批量确认草稿 | `confirm_drafts_batch` | `confirmations`（列表） |
+| 生成修正模板 | `generate_draft_template` | `format`（csv/json）, `anomaly_only?` |
+| 上传修正模板 | `upload_draft_corrections` | `corrections`（列表） |
 
 ### 写入类 (Write) — 操作前必须向用户确认，得到明确同意后才执行
 
@@ -81,6 +103,24 @@ description: 私人游泳教练技能 — 基于真实训练数据，提供个�
 `get_training_types` / `get_training_plans` / `get_swim_medley_styles` 均支持：
 - `names`: 精确名称列表（优先级高）
 - `keyword`: 模糊关键字，如 `keyword="自由"` 匹配所有含"自由"的名称
+
+### match_training_metadata 匹配逻辑（用于新流程草稿确认）
+
+该工具根据草稿信息，从维度表中匹配最可能的训练类型、训练计划和混合泳类型。
+
+匹配依据（按优先级）：
+1. 手表描述内容（description）中的关键词：
+   - "技术"、"划手"、"分解"、"打腿" → 偏向"技术打磨"类训练
+   - "放松"、"恢复" → 偏向"放松"类训练
+   - "热身" → 偏向"热身激活"类训练
+   - "测试" → 偏向"测试评估"类训练
+2. 训练性质：
+   - stroke_count=0 → 无划臂训练（打腿/垂直打腿/分解练习）
+   - 分段中出现多种泳姿 → 混合泳候选
+3. 历史数据：
+   - 该 record_date 所在时间段内的活跃训练计划
+   - 用户最近常用的训练类型
+4. 泳姿与训练类型的常见组合（如自由泳→自由泳技术训练，仰泳→仰泳放松游）
 
 ---
 
