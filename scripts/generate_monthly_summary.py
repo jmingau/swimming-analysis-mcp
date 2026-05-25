@@ -48,7 +48,7 @@ def main(start, end, env):
         _first_crontab = next_calculating_date is None
         if latest_record_date is None:
             raise click.UsageError("没有检测到ELT 处理数据定时任务结果！") 
-        latest_record_day = datetime.strptime(latest_record_date, "%Y-%m-%d %H:%M:%S").date()
+        latest_record_day = datetime.fromisoformat(latest_record_date).date()
         _latest_first_day = date(latest_record_day.year, latest_record_day.month, 1)
         if _first_crontab:
             # 第一次处理，则取最新记录的上一个月的首天为开始日期

@@ -61,7 +61,7 @@ def main(start, end, record_ids, batch_size, env, cron):
             start_date = cache.get("next_calculating_date")
             if start_date is None and start is None and end is None:
                 raise click.UsageError("首次定时处理数据，请首先使用手动模式，并指定开始/结束日期参数")
-            _last_record_date = datetime.strptime(latest_swim_record_date,"%Y-%m-%d %H:%M:%S")
+            _last_record_date = datetime.fromisoformat(latest_swim_record_date)
             is_first_cron_run = start_date is None
             if start_date:
                 # 如果非首次定时处理，即直接使用原开始时间
