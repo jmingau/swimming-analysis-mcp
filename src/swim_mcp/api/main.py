@@ -177,7 +177,7 @@ async def upload_file(
         )
 
         if existing and existing.file_hash == file_meta.file_hash:
-            logger.info(
+            logger.warning(
                 "Duplicate upload detected by owner/date/hash: owner=%s date=%s hash=%s existing_file_id=%s",
                 file_owner,
                 file_meta.swim_record_date,
@@ -213,6 +213,7 @@ async def upload_file(
             file_owner=file_owner,
             storage_path=storage_path,
             file_name=safe_name,
+            existing=existing
         )
 
         file_id = record.file_id

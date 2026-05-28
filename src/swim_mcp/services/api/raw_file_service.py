@@ -1,13 +1,35 @@
 import re
 from pathlib import Path
+from typing import Optional
 from sqlalchemy import select
+from dataclasses import dataclass
+from datetime import datetime
 
 from ...db.enums import ParseStatusEnum
 from ...db.models import RawDataFileMetadata
+from ...db.utils import get_upsert_stmt
 from ...services.raw_parser import RawFileMetadata
 from ...utils.logger import setup_logger
 
 logger = setup_logger(__name__)
+
+
+# data schemas
+@dataclass
+class BatchUpsertMetadata:
+    file_name: str
+    file_path: str
+    file_owner: str
+    file_meta: RawFileMetadata
+    file_id: int = None
+    parse_status: Optional[str] = ParseStatusEnum.PENDING
+
+
+@dataclass
+class BatchUpsertResult:
+    expected_total: int
+    processed: int
+    skipped: int
 
 
 class RawFileUploadService:
@@ -70,18 +92,18 @@ class RawFileUploadService:
         file_owner: str,
         storage_path: str,
         file_name: str,
+        existing: Optional[RawDataFileMetadata] = None
     ) -> RawDataFileMetadata:
         """Create or update the raw file metadata entry."""
-        existing = self.find_existing_metadata(
-            session,
-            file_owner=file_owner,
-            swim_record_date=file_meta.swim_record_date,
-            file_type=file_meta.file_type,
-        )
-
+        existing = existing if existing is not None else self.find_existing_metadata(
+                session,
+                file_owner=file_owner,
+                swim_record_date=file_meta.swim_record_date,
+                file_type=file_meta.file_type,
+            )
         if existing:
             if existing.file_hash == file_meta.file_hash:
-                logger.info(
+                logger.warning(
                     "Duplicate file detected by owner/date: owner=%s date=%s hash=%s",
                     file_owner,
                     file_meta.swim_record_date,
@@ -136,3 +158,110 @@ class RawFileUploadService:
         session.add(record)
         session.flush()
         return record
+    
+    def batch_upsert_metadata(self, session, 
+                              upsert_metas: list[BatchUpsertMetadata]) -> BatchUpsertResult:
+        """Batch upsert metadata records. This is more efficient for large batches of files."""
+        result = BatchUpsertResult(
+            expected_total=len(upsert_metas),
+            processed=0,
+            skipped=0
+        )
+        new_metas = []
+        exists_metas = []
+        for meta in upsert_metas:
+            if meta.file_id is None:
+                new_metas.append(self.get_new_metadata_from_file_meta(
+                    file_meta=meta.file_meta,
+                    file_owner=meta.file_owner,
+                    storage_path=meta.file_path,
+                    file_name=meta.file_name
+                ))
+            else:
+                exists_metas.append(self.get_update_metadata_from_file_meta(
+                    file_id=meta.file_id,
+                    file_meta=meta.file_meta,
+                    file_owner=meta.file_owner,
+                    storage_path=meta.file_path,
+                    file_name=meta.file_name,
+                    parse_status=meta.parse_status
+                ))
+        if new_metas:
+            stmt = get_upsert_stmt(session, new_metas, RawDataFileMetadata)
+            cursor_result = session.execute(stmt)
+            result.processed += cursor_result.rowcount
+        
+        if exists_metas:
+            update_columns = [
+                "file_name",
+                "file_path",
+                "file_hash",
+                "file_size",
+                "original_file_name",
+                "device_name",
+                "device_serial_number",
+                "device_manufacturer",
+                "device_product_name",
+                "device_product",
+                "swim_record_date",
+                "parse_status",
+                "updated_at"
+            ]
+            stmt = get_upsert_stmt(session,exists_metas,
+                                   RawDataFileMetadata,
+                                   ["file_id"],
+                                   'do_update',
+                                   update_columns)
+            cursor_result = session.execute(stmt)
+            result.processed += cursor_result.rowcount
+
+        result.skipped = result.expected_total - result.processed 
+        return result
+    
+    def get_new_metadata_from_file_meta(self, 
+                                        file_meta: RawFileMetadata, 
+                                        file_owner: str,
+                                        storage_path: str, 
+                                        file_name: str) -> dict:
+        """Helper to create a NewRawDataFileMetadata from file metadata and storage info."""
+        return {
+            "file_name": file_name,
+            "file_path": storage_path,
+            "file_owner": file_owner,
+            "original_file_name": file_meta.original_file_name,
+            "file_type": file_meta.file_type,
+            "file_hash": file_meta.file_hash,
+            "file_size": file_meta.file_size,
+            "device_name": file_meta.device_name,
+            "device_serial_number": file_meta.device_serial_number,
+            "device_manufacturer": file_meta.device_manufacturer,
+            "device_product_name": file_meta.device_product_name,
+            "device_product": file_meta.device_product,
+            "swim_record_date": file_meta.swim_record_date,
+        }
+    
+    def get_update_metadata_from_file_meta(self, file_id: int,
+                                        file_meta: RawFileMetadata, 
+                                        file_owner: str,
+                                        storage_path: str, 
+                                        file_name: str,
+                                        parse_status: Optional[str] = ParseStatusEnum.PENDING) -> dict:
+        """Helper to create an ExistsRawDataFileMetadata from existing record and new file metadata."""
+        return {
+            "file_id": file_id,
+            "file_name": file_name,
+            "file_path": storage_path,
+            "file_owner": file_owner,
+            "original_file_name": file_meta.original_file_name,
+            "file_type": file_meta.file_type,
+            "file_hash": file_meta.file_hash,
+            "file_size": file_meta.file_size,
+            "device_name": file_meta.device_name,
+            "device_serial_number": file_meta.device_serial_number,
+            "device_manufacturer": file_meta.device_manufacturer,
+            "device_product_name": file_meta.device_product_name,
+            "device_product": file_meta.device_product,
+            "swim_record_date": file_meta.swim_record_date,
+            "parse_status": parse_status,
+            "updated_at": datetime.now()
+        }

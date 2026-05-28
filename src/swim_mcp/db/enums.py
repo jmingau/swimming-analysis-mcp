@@ -29,6 +29,7 @@ class ParseStatusEnum(str, enum.Enum):
     """Parse status categories"""
     PENDING = '待解析'
     PARSED = '已解析'
+    CONFIRMED = '已确认'
     ERROR = '解析错误'
 
 

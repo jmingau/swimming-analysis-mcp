@@ -150,10 +150,8 @@ class RawFileParser:
         Raises:
             RawFileNotSupportedError: 文件格式不支持
         """
-        ext = Path(file_path).suffix.lower()
-        allowed_exts = {f".{e.value.lower()}" for e in RawFileTypeEnum}
-        if ext not in allowed_exts:
-            raise RawFileNotSupportedError(f"不支持的文件格式 '{ext}'。仅支持 {', '.join(allowed_exts)}。")
+        if not check_raw_file(file_path):
+            raise RawFileNotSupportedError(f"不支持的文件类型！'{file_path}'!")
 
     def get_file_metadata_from_content(self, content: bytes) -> RawFileMetadata:
         """
@@ -799,6 +797,13 @@ def get_raw_file_parser(file_path: str, file_id: int=0) -> RawFileParser:
         ALLOWED_EXTENSIONS = set(_parser_map.keys())
         raise RawFileNotSupportedError(f"不支持的文件格式：{ext}！仅支持 {', '.join(ALLOWED_EXTENSIONS)}。")
     return paser(file_path, False, file_id=file_id)
+
+
+def check_raw_file(file_path: str) -> bool:
+    """检查文件格式是否受支持"""
+    ext = Path(file_path).suffix.lower()
+    allowed_exts = {f".{e.value.lower()}" for e in RawFileTypeEnum}    
+    return ext in allowed_exts
 
 
 def compute_file_hash(content: bytes) -> str:

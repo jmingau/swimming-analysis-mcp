@@ -85,11 +85,11 @@ class RawDataFileMetadata(RawData):
     created_at = Column(DateTime, default=func.current_timestamp(), comment='创建时间')
     updated_at = Column(DateTime, default=func.current_timestamp(), onupdate=func.current_timestamp(), comment='更新时间')
 
-
+"""
 class RawDataSwimSession(RawData):
-    """
-    原始文件的游泳记录宏观数据表
-    """
+    #
+    # 原始文件的游泳记录宏观数据表
+    #
     __tablename__ = 'raw_data_swim_session'
     
     session_id = Column(Integer, primary_key=True, autoincrement=True, comment='表ID,主键')
@@ -156,7 +156,7 @@ class RawDataSwimSession(RawData):
 
 
 class RawDataSwimSegment(RawData):
-    """原始文件的游泳分段数据表"""
+    # 原始文件的游泳分段数据表
     __tablename__ = 'raw_data_swim_segment'
     
     segment_id = Column(Integer, primary_key=True, autoincrement=True, comment='泳段ID')
@@ -181,7 +181,7 @@ class RawDataSwimSegment(RawData):
 
 
 class RawDataHeartRateZone(RawData):
-    """原始文件心率区数据表"""
+    # 原始文件心率区数据表
     __tablename__ = 'raw_data_heart_rate_zone'
     
     zone_id = Column(Integer, primary_key=True, autoincrement=True, comment='心率区ID')
@@ -200,7 +200,7 @@ class RawDataHeartRateZone(RawData):
 
 
 class RawDataSwimSample(RawData):
-    """原始文件的时间序列数据表(采样点数据)"""
+    # 原始文件的时间序列数据表(采样点数据)
     __tablename__ = 'raw_data_swim_sample'
     
     sample_id = Column(BigInteger, primary_key=True, autoincrement=True, comment='采样点ID')
@@ -214,13 +214,13 @@ class RawDataSwimSample(RawData):
     sample_event_type = Column(String(50), comment="事件类型（Stroke/Turn/Pause等")
 
     created_at = Column(DateTime, default=func.current_timestamp(), comment='创建时间')
-
+"""
 
 __all__ = [
     'RawPersonalSwimmingData',
-    'RawDataFileMetadata',
-    'RawDataSwimSession',
-    'RawDataSwimSegment',
-    'RawDataHeartRateZone',
-    'RawDataSwimSample',
+    'RawDataFileMetadata', 
+    # 'RawDataSwimSession',
+    # 'RawDataSwimSegment',
+    # 'RawDataHeartRateZone',
+    # 'RawDataSwimSample',
 ]

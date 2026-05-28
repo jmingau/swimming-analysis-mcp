@@ -22,11 +22,10 @@ development:
       options:
         remote_dir: /apps/swim_data/incoming
         app_id: 250528
-        cookie_file: ~/.cache/baidu_pan_cookies.json
-        bduss: ""
-        stoken: ""
-        pc_login_user: ""
-        login_union: ""
+        token_file: ./data/cache/baidu_pan_token.json
+        app_key: <your_app_key_here>
+        secret_key: <your_secret_key_here>
+        chunk_size: 100
 
 # production:
 #   active_driver: baiduyun
@@ -42,8 +41,7 @@ development:
 #       options:
 #         remote_dir: /apps/swim_data/incoming
 #         app_id: 250528
-#         cookie_file: /var/lib/swim/.cache/baidu_pan_cookies.json
-#         bduss: ""
-#         stoken: ""
-#         pc_login_user: ""
-#         login_union: ""
+#         token_file: /var/lib/swim/.cache/baidu_pan_token.json
+#         app_key: ""
+#         secret_key: ""
+#         chunk_size: 100

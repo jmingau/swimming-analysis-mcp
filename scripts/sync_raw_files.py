@@ -12,7 +12,6 @@ upload service.
 
 import os
 import time
-from datetime import datetime
 from pathlib import Path
 
 import click
@@ -158,19 +157,27 @@ def main(
 
     if once or interval <= 0:
         logger.info("Running one-time sync pass.")
-        results = sync_service.sync_once()
-        _report_summary(results)
+        try:
+            results = sync_service.sync_once()
+            _report_summary(results)
+        except Exception as exc:
+            logger.exception("Cloud sync failed: %s", exc)
         return
 
     logger.info("Entering continuous polling mode; interval=%s seconds", interval)
     try:
         while True:
-            results = sync_service.sync_once()
-            _report_summary(results)
+            try:
+                results = sync_service.sync_once()
+                _report_summary(results)
+            except Exception as exc:
+                logger.exception("Cloud sync pass failed: %s", exc)
             logger.info("Sleeping for %s seconds before next poll.", interval)
             time.sleep(interval)
     except KeyboardInterrupt:
         logger.info("Cloud sync stopped by user.")
+    except Exception as exc:
+        logger.exception("Cloud sync stopped due to error: %s", exc)
 
 
 def _report_summary(results: list["CloudSyncResult"]) -> None:
