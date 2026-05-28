@@ -48,7 +48,7 @@ def main(start_week, end_week, env):
         _first_crontab = next_calculating_date is None
         if latest_record_date is None:
             raise click.UsageError("没有检测到ELT 处理数据定时任务结果！") 
-        _latest_record_day = datetime.strptime(latest_record_date, "%Y-%m-%d %H:%M:%S").date()
+        _latest_record_day = datetime.fromisoformat(latest_record_date).date()
         if _first_crontab:
             # 第一次处理，则取最新记录的上一周的首天为开始日期
             _calendar = (_latest_record_day - timedelta(weeks=1)).isocalendar()
