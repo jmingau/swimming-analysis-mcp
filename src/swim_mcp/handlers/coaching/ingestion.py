@@ -112,7 +112,6 @@ async def record_swim_session(
     return response
 
 
-@tool
 async def get_pending_drafts(
     ctx: Context,
     page_size: int = 10,
@@ -153,7 +152,6 @@ async def get_pending_drafts(
     """
 
 
-@tool
 async def get_draft_detail(
     ctx: Context,
     session_id: int
@@ -174,7 +172,6 @@ async def get_draft_detail(
     """
 
 
-@tool
 async def confirm_draft(
     ctx: Context,
     session_id: int,
@@ -207,7 +204,6 @@ async def confirm_draft(
     """
 
 
-@tool
 async def match_training_metadata(
     ctx: Context,
     swimming_style: str,
@@ -237,7 +233,6 @@ async def match_training_metadata(
     """
 
 
-@tool
 async def confirm_drafts_batch(
     ctx: Context,
     confirmations: list[dict]
@@ -264,7 +259,6 @@ async def confirm_drafts_batch(
     """
 
 
-@tool
 async def generate_draft_template(
     ctx: Context,
     session_ids: list[int] = None,   # 指定草稿ID，默认所有待确认
@@ -286,7 +280,6 @@ async def generate_draft_template(
     """
 
 
-@tool
 async def upload_draft_corrections(
     ctx: Context,
     corrections: list[dict]          # 修正后的记录列表
