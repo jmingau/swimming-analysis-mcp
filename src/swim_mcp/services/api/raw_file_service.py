@@ -1,4 +1,5 @@
 import re
+import hashlib
 from pathlib import Path
 from typing import Optional
 from sqlalchemy import select
@@ -39,15 +40,23 @@ class RawFileUploadService:
         self.raw_file_layer_dir = Path(raw_file_layer_dir)
 
     def _sanitize_owner(self, file_owner: str) -> str:
-        """Convert the file owner into a safe directory name.
+        """Convert the file owner into a safe, unique directory name using a hash.
 
-        Only replace characters that are unsafe in filesystem names.
-        Chinese and other unicode characters are preserved.
+        Args:
+            file_owner: The original file owner string.
+
+        Returns:
+            A hashed string representing the owner, suitable for use as a directory name.
         """
         if not file_owner:
             return "unknown"
-        sanitized = re.sub(r"[\\/:\*\?\"<>\|\x00-\x1f]", "_", file_owner)
-        return sanitized.strip(" \t\n\r\f\v") or "unknown"
+        
+        # Generate a SHA256 hash of the file_owner
+        hash_object = hashlib.sha256(file_owner.encode('utf-8'))
+        # Use the first 16 characters of the hex digest for a shorter directory name
+        hashed_owner = hash_object.hexdigest()[:16]
+        
+        return hashed_owner
 
     def build_storage_path(self, file_meta: RawFileMetadata, file_owner: str) -> tuple[Path, Path, str]:
         """Build the destination directory and storage path for an uploaded file."""
