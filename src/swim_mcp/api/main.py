@@ -238,6 +238,9 @@ async def upload_raw_sessions(
 
     This endpoint mirrors the MCP `record_swim_session` tool behavior so
     clients can switch from MCP tool calls to direct REST uploads.
+
+    Args:
+        swim_sessions: 泳会记录列表。
     """
     if not swim_sessions:
         raise HTTPException(

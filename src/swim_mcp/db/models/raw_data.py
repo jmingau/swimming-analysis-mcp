@@ -47,10 +47,6 @@ class RawPersonalSwimmingData(RawData):
     temperature = Column(SmallInteger, comment="水温,单位摄氏度")
     personal_feeling = Column(String(200), comment="个人感觉")
     remark = Column(String(2000), comment="其他信息")
-    data_source = Column(SQLEnum(RawDataSourceEnum, native_enum=True, 
-                            values_callable=lambda e: [m.value for m in e]),
-                        default=RawDataSourceEnum.MANUAL,
-                    comment=f"数据来源：{[e.value for e in RawDataSourceEnum]}")
     created_at = Column(DateTime, default=func.current_timestamp(), comment='创建时间')
 
 
