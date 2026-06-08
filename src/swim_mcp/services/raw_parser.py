@@ -1158,6 +1158,7 @@ class JsonRawFileParser(RawFileParser):
             "hr_zones":  MappingColumn("HrZones", True)
         }
         zone_data = self._extract(log_header, extract_map)
+        session_id = generate_training_record_id(zone_data["record_date"])
         hr_zones = zone_data['hr_zones']
         total_duration = zone_data['duration_seconds']
         zones = []
@@ -1167,6 +1168,7 @@ class JsonRawFileParser(RawFileParser):
             percentage = (seconds / total_duration * 100) if total_duration > 0 else 0
 
             zones.append({
+                "session_id": session_id,
                 "file_id": self.file_id,
                 "source_type": RawFileTypeEnum.JSON.value,
                 "record_date": zone_data['record_date'],

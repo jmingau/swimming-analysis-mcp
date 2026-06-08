@@ -27,7 +27,7 @@ from ..db.engine import DatabaseManager
 from ..db.enums import ParseStatusEnum, RawFileTypeEnum, RawParseTrainingFlags, SegmentTypeEnum
 from ..db.utils import get_upsert_stmt
 from .raw_parser import get_raw_file_parser, RawFileSwimData
-from ..utils.logger import setup_logger
+from ..utils.logger import setup_logger, generate_error_id
 
 logger = setup_logger(__name__)
 
@@ -55,57 +55,188 @@ class FileParseService:
     def __init__(self, config: FileParseServiceConfig):
         self._config = config
 
-    def process(self, start_date: str=None, end_date: str=None):
-        """
-        执行文件解析服务:
+    def process(self, start_date: str=None, end_date: str=None) -> dict:
+        """执行文件解析服务。
+
+        流程：
         1. 获取待处理文件列表
-        2. 解析文件列表
-        3. 合并处理
-        4. 如需要，使用大模型纠正/补充
-        5. 保存/更新解析状态
+        2. 逐个解析文件（失败文件标记为 ERROR 并跳过）
+        3. 按日期合并 FIT + JSON 解析结果
+        4. 如配置启用了 AI 智能体，则纠正/补充
+        5. 写入 raw_data 暂存表，更新文件状态为 PARSED
+
+        Returns:
+            {
+                "total_files": int,
+                "total_failed": int,
+                "total_merged": int,
+                "last_swim_record_date": str | None,  # 本次处理中最后一条游泳日期
+            }
         """
-        pending_files = self.get_pending_files(start_date, end_date)
-        parse_result = self.parse_pending_files(pending_files)
-        merged_results = self.merge_parse_result(parse_result)
-        if self._config.need_parse_agent:
-            corrected_results = self.correct_parse_result(merged_results)
-        else:
-            corrected_results = merged_results
-        self._save_merged_data(corrected_results)
+        total_files = 0
+        total_failed = 0
+        total_merged = 0
+        last_swim_record_date = None
+
+        try:
+            # ── 1. 获取待处理文件 ─────────────────────────────────────────
+            pending_files = self.get_pending_files(start_date, end_date)
+            if not pending_files:
+                logger.info("No pending files found (%s ~ %s)", start_date, end_date)
+                return {"total_files": 0, "total_failed": 0, "total_merged": 0,
+                        "last_swim_record_date": None}
+            total_files = len(pending_files)
+            logger.info(
+                "Starting file parse: %d pending file(s), start=%s, end=%s",
+                total_files, start_date, end_date,
+            )
+
+            # ── 2. 解析文件（逐个，失败不阻断） ─────────────────────────────
+            parse_result, failed_ids = self.parse_pending_files(pending_files)
+            total_failed = len(failed_ids)
+            if failed_ids:
+                logger.warning(
+                    "Parsed %d/%d files, %d failed: %s",
+                    total_files - total_failed, total_files, total_failed, failed_ids,
+                )
+            else:
+                logger.info("All %d files parsed successfully", total_files)
+
+            # ── 提取最后游泳日期（成功的文件中） ───────────────────────────
+            processed_file_dates = [
+                f.swim_record_date for f in pending_files
+                if f.file_id not in failed_ids
+            ]
+            if processed_file_dates:
+                last_dt = max(processed_file_dates)
+                last_swim_record_date = last_dt.strftime("%Y-%m-%d %H:%M:%S") if not isinstance(last_dt, str) else str(last_dt)[:19]
+
+            if not parse_result:
+                logger.info("No parseable data after file parsing, stopping.")
+                return {"total_files": total_files, "total_failed": total_failed,
+                        "total_merged": 0, "last_swim_record_date": last_swim_record_date}
+
+            # ── 3. 合并同日期的 FIT + JSON ─────────────────────────────────
+            merged_results = self.merge_parse_result(parse_result)
+            total_merged = len(merged_results)
+            logger.info("Merged into %d session record(s)", total_merged)
+
+            # ── 4. AI 智能体纠正（可选）────────────────────────────────────
+            if self._config.need_parse_agent:
+                logger.info("Running AI agent correction...")
+                merged_results = self._apply_agent_correction(merged_results)
+                logger.info("AI agent correction completed")
+
+            # ── 5. 保存 + 更新状态 ────────────────────────────────────────
+            self._save_merged_data(merged_results, failed_ids)
+            logger.info(
+                "Process completed: %d files, %d sessions, %d failed",
+                total_files, total_merged, total_failed,
+            )
+
+            return {
+                "total_files": total_files,
+                "total_failed": total_failed,
+                "total_merged": total_merged,
+                "last_swim_record_date": last_swim_record_date,
+            }
+
+        except Exception:
+            logger.exception(
+                "[%s] File Parse Service process failed",
+                generate_error_id(),
+            )
+            raise
 
     def get_pending_files(self, start_date: str=None, end_date: str=None) -> list[RawDataFileMetadata]:
+        """获取待处理的文件列表（按游泳日期升序排列）。
+
+        Returns:
+            parse_status=pending 的文件元数据列表，可能为空。
         """
-        获取待处理的文件列表
-        """
-        conditions =[RawDataFileMetadata.parse_status == ParseStatusEnum.PENDING]
+        conditions = [RawDataFileMetadata.parse_status == ParseStatusEnum.PENDING]
         if start_date:
             conditions.append(RawDataFileMetadata.swim_record_date >= start_date)
         if end_date:
             conditions.append(RawDataFileMetadata.swim_record_date <= f"{end_date} 23:59:59")
-        
+
         _db_manager = self._config.db_manager
         with _db_manager.read_session() as session:
-            stmt = select(RawDataFileMetadata).where(  
-                *conditions
-            ).order_by(RawDataFileMetadata.swim_record_date.asc())
-            return session.execute(stmt).scalars().all()
+            stmt = (
+                select(RawDataFileMetadata)
+                .where(*conditions)
+                .order_by(RawDataFileMetadata.swim_record_date.asc())
+            )
+            rows = session.execute(stmt).scalars().all()
+            # 在 session 关闭前 expunge，避免 DetachedInstanceError
+            for row in rows:
+                session.expunge(row)
+        logger.debug("Found %d pending file(s)", len(rows))
+        return rows
     
-    def parse_pending_files(self, pending_files: list[RawDataFileMetadata]) -> Dict[str, Dict[str, RawFileSwimData]]:
+    def parse_pending_files(
+        self, pending_files: list[RawDataFileMetadata],
+    ) -> tuple[Dict[str, Dict[str, RawFileSwimData]], set[int]]:
+        """逐个解析待处理文件。
+
+        每个文件独立 try/except，失败时自动标记为 ERROR 状态并跳过，
+        不阻断其他文件的解析。
+
+        Returns:
+            (按日期分组的解析结果, 解析失败的 file_id 集合)
         """
-        解析待处理的文件列表
-        """
-        result = defaultdict(dict)
+        result: Dict[str, Dict[str, RawFileSwimData]] = defaultdict(dict)
+        failed_ids: set[int] = set()
         raw_file_layer_dir = Path(self._config.raw_file_layer_dir)
-        for file_meta in pending_files:
+
+        for idx, file_meta in enumerate(pending_files, start=1):
             file_path = raw_file_layer_dir / file_meta.file_path
-            file_parser = get_raw_file_parser(file_path, file_meta.file_id)
-            parse_data = file_parser.parse()
-            record_date = file_meta.swim_record_date 
-            if not isinstance(file_meta.swim_record_date, str):
-                record_date = file_meta.swim_record_date.strftime("%Y-%m-%d %H:%M:%S")
+            logger.debug(
+                "[%d/%d] Parsing file_id=%d: %s",
+                idx, len(pending_files), file_meta.file_id, file_meta.file_name,
+            )
+            try:
+                file_parser = get_raw_file_parser(file_path, file_meta.file_id)
+                parse_data = file_parser.parse()
+            except Exception:
+                eid = generate_error_id()
+                logger.exception(
+                    "[%s] Failed to parse file_id=%d (%s)",
+                    eid, file_meta.file_id, file_meta.file_name,
+                )
+                # 标记为错误状态
+                self._mark_file_error(file_meta.file_id, f"[{eid}] Parse error")
+                failed_ids.add(file_meta.file_id)
+                continue
+
+            record_date = file_meta.swim_record_date
+            if not isinstance(record_date, str):
+                record_date = record_date.strftime("%Y-%m-%d %H:%M:%S")
             result[record_date][parse_data.source_type] = parse_data
 
-        return result
+        if failed_ids:
+            logger.warning("Parsing completed: %d success, %d failed", len(pending_files) - len(failed_ids), len(failed_ids))
+        return result, failed_ids
+
+    def _mark_file_error(self, file_id: int, message: str) -> None:
+        """将单个文件标记为 ERROR 状态（通常发生于解析异常时）。"""
+        try:
+            _db_manager = self._config.db_manager
+            with _db_manager.write_session() as session:
+                session.execute(
+                    update(RawDataFileMetadata)
+                    .where(RawDataFileMetadata.file_id == file_id)
+                    .values(
+                        parse_status=ParseStatusEnum.ERROR.value,
+                        parse_error_message=message,
+                    )
+                )
+                session.flush()
+        except Exception:
+            logger.exception(
+                "[%s] Failed to mark file_id=%d as ERROR",
+                generate_error_id(), file_id,
+            )
     
     def merge_parse_result(self, parse_result: Dict[str, Dict[str, RawFileSwimData]]) -> Dict[str, MergedParseResult]:
         """
@@ -181,6 +312,7 @@ class FileParseService:
             Dict[str, Any]: 合并后的会话数据
         """
         session_map = {
+            'session_id': (_extract, {'key': RawFileTypeEnum.FIT.value}),
             'file_id': _merge,
             'source_type': _merge,
             'record_date': (_extract, {'key': RawFileTypeEnum.FIT.value}),
@@ -198,7 +330,6 @@ class FileParseService:
             'remark': (_extract, {'key': RawFileTypeEnum.FIT.value}),
             'swim_style': (_extract, {'key': RawFileTypeEnum.FIT.value}),
             'avg_pace_seconds_per_100m': (_extract, {'key': RawFileTypeEnum.FIT.value}),
-            'max_pace_seconds_per_100m': (_extract, {'key': RawFileTypeEnum.FIT.value}),
             'avg_swolf': (_extract, {'key': RawFileTypeEnum.FIT.value}),
             'avg_heart_rate': (_extract, {'key': RawFileTypeEnum.FIT.value}),
             'max_heart_rate': (_extract, {'key': RawFileTypeEnum.FIT.value}),
@@ -289,21 +420,27 @@ class FileParseService:
             return []
         
     def _get_swim_plan(self, record_date: str) -> Optional[DimTrainingPlans]:
-        """
-        获取训练日期对应的训练计划
-
-        Args:
-            record_date: 训练日期
+        """获取训练日期对应的训练计划。
 
         Returns:
-            Optional[DimTrainingPlans]: 训练计划
+            匹配的训练计划，或 None（无计划 / 查询异常）。
         """
-        _dt = pd.to_datetime(record_date).date()
-        with self._config.db_manager.read_session() as session:
-            return session.query(DimTrainingPlans).filter(
-                DimTrainingPlans.start_date <= _dt,
-                DimTrainingPlans.end_date >= _dt
+        try:
+            _dt = pd.to_datetime(record_date).date()
+            with self._config.db_manager.read_session() as session:
+                plan = session.query(DimTrainingPlans).filter(
+                    DimTrainingPlans.start_date <= _dt,
+                    DimTrainingPlans.end_date >= _dt,
                 ).first()
+                if plan is not None:
+                    session.expunge(plan)
+                return plan
+        except Exception:
+            logger.warning(
+                "[%s] Failed to query training plan for date=%s",
+                generate_error_id(), record_date,
+            )
+            return None
 
     def _apply_agent_correction(self, merged_data: Dict[str, MergedParseResult]) -> Dict[str, MergedParseResult]:
         """
@@ -316,53 +453,117 @@ class FileParseService:
         #     merged_data[date] = corrected_data
         return merged_data
 
-    def _save_merged_data(self, merged_data: Dict[str, MergedParseResult]):
+    def _save_merged_data(
+        self,
+        merged_data: Dict[str, MergedParseResult],
+        failed_ids: set[int] | None = None,
+    ) -> None:
+        """将合并后的解析数据写入 raw_data 暂存表，并更新文件元数据状态。
+
+        Args:
+            merged_data: 按日期分组的合并结果。
+            failed_ids: 解析失败的文件 ID 集合（已在 parse_pending_files 中标记为 ERROR）。
         """
-        Save merged data and update parsing status in the database.
-        """
+        if not merged_data:
+            logger.info("No merged data to save")
+            return
+
+        failed_ids = failed_ids or set()
         sessions = []
         segments = []
         heart_rate_zones = []
         samples = []
         events = []
-        file_ids = set()
-        chunk_size = 1000
-        models = (RawDataHeartRateZone, RawDataSwimSegment, RawDataSwimSample, RawDataSwimEvent)
-        for data in merged_data.values():
+        file_ids: set[int] = set()
+
+        for _record_date, data in merged_data.items():
             sessions.append(data.swim_session)
             segments.extend(data.swim_segments)
             heart_rate_zones.extend(data.swim_heart_rate_zones)
             samples.extend(data.swim_samples)
             events.extend(data.swim_events or [])
             file_ids |= data.file_id
+
+        # ── 规范化 JSON 列：set → list ─────────────────────────────────────
+        # 单文件源解析的 swim_session 包含原生 set 类型（如 anomaly_flags），
+        # SQLAlchemy JSON 列需要 list/dict 类型才能序列化。
+        _json_columns = {"file_id", "source_type", "anomaly_flags", "training_flag"}
+        for s in sessions:
+            for col in _json_columns:
+                val = s.get(col)
+                if isinstance(val, set):
+                    s[col] = list(val)
+                elif isinstance(val, (tuple, frozenset)):
+                    s[col] = list(val)
+
+        # 排除已标记失败的文件（不应覆盖它们的 ERROR 状态）
+        processed_file_ids = file_ids - failed_ids
+
+        logger.info(
+            "Saving: %d session(s), %d segment(s), %d HR zone(s), %d sample(s), %d event(s)",
+            len(sessions), len(segments), len(heart_rate_zones), len(samples), len(events),
+        )
+
+        chunk_size = 1000
+        models = (RawDataHeartRateZone, RawDataSwimSegment, RawDataSwimSample, RawDataSwimEvent)
         db_manager = self._config.db_manager
-        with db_manager.write_session() as db_session:
-            sessions_stmt = get_upsert_stmt(db_session, 
-                                            sessions,
-                                            RawDataSwimSession, 
-                                            ["session_id"],
-                                            "do_update")
-            _res = db_session.execute(sessions_stmt)
-            if _res.rowcount > 0:
-                # 批量写入数据库
-                for i, _data in enumerate((heart_rate_zones, segments, samples, events)):
-                    expected_count = len(_data)
-                    for i in range(0, expected_count, chunk_size):
-                        chunk = _data[i:i+chunk_size]
-                        insert_stmt = get_upsert_stmt(db_session, chunk, models[i])
-                        db_session.execute(insert_stmt)
-                        if i > 0 and i % (chunk_size * 10) == 0:
-                            db_session.flush()
-                # 更新文件元数据
-                db_session.execute(
-                    update(RawDataFileMetadata).where(
-                        RawDataFileMetadata.file_id.in_(
-                            file_ids
-                        )
-                    ).values(
-                        parsing_status=ParseStatusEnum.PARSED.value
-                    )
+
+        # 附属表 auto-increment PK 列名，写入前剔除以让 DB 自增
+        _auto_pk_map = {
+            RawDataSwimSegment: "segment_id",
+            RawDataHeartRateZone: "zone_id",
+            RawDataSwimSample: "sample_id",
+            RawDataSwimEvent: "event_id",
+        }
+
+        try:
+            with db_manager.write_session() as db_session:
+                # ── 写入 swim_session ─────────────────────────────────────
+                sessions_stmt = get_upsert_stmt(
+                    db_session, sessions, RawDataSwimSession,
+                    ["session_id"], "do_update",
                 )
+                _res = db_session.execute(sessions_stmt)
+                logger.info("Swim sessions upserted: %d row(s)", _res.rowcount)
+
+                if _res.rowcount > 0:
+                    # ── 批量写入附属表 ─────────────────────────────────
+                    for model, _data in zip(models, (heart_rate_zones, segments, samples, events)):
+                        if not _data:
+                            continue
+                        # 剔除 auto-increment PK，避免 parser 带入 None 值
+                        auto_pk = _auto_pk_map.get(model)
+                        if auto_pk:
+                            for row in _data:
+                                row.pop(auto_pk, None)
+                        for i in range(0, len(_data), chunk_size):
+                            chunk = _data[i : i + chunk_size]
+                            insert_stmt = get_upsert_stmt(db_session, chunk, model)
+                            db_session.execute(insert_stmt)
+                        logger.debug(
+                            "Upserted %d row(s) to %s",
+                            len(_data),
+                            model.__tablename__,
+                        )
+
+                # ── 更新文件元数据为 PARSED ───────────────────────────
+                if processed_file_ids:
+                    db_session.execute(
+                        update(RawDataFileMetadata)
+                        .where(RawDataFileMetadata.file_id.in_(processed_file_ids))
+                        .values(parse_status=ParseStatusEnum.PARSED.value)
+                    )
+                    logger.info(
+                        "Marked %d file(s) as PARSED", len(processed_file_ids),
+                    )
+
+        except Exception:
+            logger.exception(
+                "[%s] Failed to save merged data to database",
+                generate_error_id(),
+            )
+            # 回滚由 write_session 上下文管理器自动处理
+            raise
 
 
 # ----------------

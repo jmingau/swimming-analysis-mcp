@@ -6,7 +6,7 @@ from sqlalchemy import (Column, String, Integer, SmallInteger, BigInteger, Enum 
                         CHAR, DateTime, Float, UniqueConstraint, JSON, Index)
 from sqlalchemy.sql import func
 from .base import RawData
-from ..enums import (RawFileTypeEnum, ParseStatusEnum, 
+from ..enums import (RawFileTypeEnum, ParseStatusEnum,
                      PoolLengthEnum, ConfirmStatusEnum, SegmentTypeEnum,
                      HeartZoneEnum)
 
@@ -93,10 +93,10 @@ class RawDataSwimSession(RawData):
     __tablename__ = 'raw_data_swim_session'
     __table_args__ = (
         UniqueConstraint('record_date', name='raw_data_swim_session_record_date_key'),
-        Index('idx_confirm_status', 'confirm_status')
+        Index('raw_data_swim_session_confirm_status', 'confirm_status')
     )
     
-    session_id = Column(CHAR(14), primary_key=True, comment='原始训练记录ID')
+    session_id = Column(CHAR(14), primary_key=True, autoincrement=False, comment='原始训练记录ID')
     file_id = Column(JSON, default=list, nullable=False, comment='原始数据文件ID')
     source_type = Column(JSON, default=list, nullable=False,
                     comment=f"原始数据文件类型：{[e.value for e in RawFileTypeEnum]}")
@@ -166,12 +166,12 @@ class RawDataSwimSegment(RawData):
     # 原始文件的游泳分段数据表
     __tablename__ = 'raw_data_swim_segment'
     __table_args__ = (
-        Index('idx_session_id', 'session_id'),
-        Index('idx_record_date', 'record_date')
+        Index('raw_data_swim_segment_session_id', 'session_id'),
+        Index('raw_data_swim_segment_record_date', 'record_date')
     )
     
     segment_id = Column(Integer, primary_key=True, autoincrement=True, comment='泳段ID')
-    session_id = Column(CHAR(14), primary_key=True, comment='原始训练记录ID')
+    session_id = Column(CHAR(14), nullable=False, comment='原始训练记录ID')
     file_id = Column(Integer, nullable=False, comment='原始数据文件ID')
     source_type = Column(SQLEnum(RawFileTypeEnum, native_enum=True, 
                             values_callable=lambda e: [m.value for m in e]),
@@ -207,12 +207,12 @@ class RawDataHeartRateZone(RawData):
     # 原始文件心率区数据表
     __tablename__ = 'raw_data_heart_rate_zone'
     __table_args__ = (
-        Index('idx_session_id', 'session_id'),
-        Index('idx_record_date', 'record_date')
+        Index('raw_data_heart_rate_zone_session_id', 'session_id'),
+        Index('raw_data_heart_rate_zone_record_date', 'record_date')
     )
     
     zone_id = Column(Integer, primary_key=True, autoincrement=True, comment='心率区ID')
-    session_id = Column(CHAR(14), primary_key=True, comment='原始训练记录ID')
+    session_id = Column(CHAR(14), nullable=False, comment='原始训练记录ID')
     file_id = Column(Integer, nullable=False, comment='原始数据文件ID')
     source_type = Column(SQLEnum(RawFileTypeEnum, native_enum=True, 
                             values_callable=lambda e: [m.value for m in e]),
@@ -236,12 +236,12 @@ class RawDataSwimSample(RawData):
     # 原始文件的时间序列数据表(采样点数据)
     __tablename__ = 'raw_data_swim_sample'
     __table_args__ = (
-        Index('idx_session_id', 'session_id'),
-        Index('idx_record_date', 'record_date')
+        Index('raw_data_swim_sample_session_id', 'session_id'),
+        Index('raw_data_swim_sample_record_date', 'record_date')
     )
     
-    sample_id = Column(BigInteger, primary_key=True, autoincrement=True, comment='采样点ID')
-    session_id = Column(CHAR(14), primary_key=True, comment='原始训练记录ID')
+    sample_id = Column(BigInteger().with_variant(Integer(), "sqlite"), primary_key=True, autoincrement=True, comment='采样点ID')
+    session_id = Column(CHAR(14), nullable=False, comment='原始训练记录ID')
     file_id = Column(Integer, nullable=False, comment='原始数据文件ID')
     source_type = Column(SQLEnum(RawFileTypeEnum, native_enum=True, 
                             values_callable=lambda e: [m.value for m in e]),
@@ -263,12 +263,12 @@ class RawDataSwimEvent(RawData):
     # 原始文件的时间序列数据表(事件数据)
     __tablename__ = 'raw_data_swim_event'
     __table_args__ = (
-        Index('idx_session_id', 'session_id'),
-        Index('idx_record_date', 'record_date')
+        Index('raw_data_swim_event_session_id', 'session_id'),
+        Index('raw_data_swim_event_record_date', 'record_date')
     )
     
-    event_id = Column(BigInteger, primary_key=True, autoincrement=True, comment='采样点ID')
-    session_id = Column(CHAR(14), primary_key=True, comment='原始训练记录ID')
+    event_id = Column(BigInteger().with_variant(Integer(), "sqlite"), primary_key=True, autoincrement=True, comment='事件ID')
+    session_id = Column(CHAR(14), nullable=False, comment='原始训练记录ID')
     file_id = Column(Integer, nullable=False, comment='原始数据文件ID')
     source_type = Column(SQLEnum(RawFileTypeEnum, native_enum=True, 
                             values_callable=lambda e: [m.value for m in e]),

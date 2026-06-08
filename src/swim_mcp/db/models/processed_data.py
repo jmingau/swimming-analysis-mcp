@@ -192,7 +192,7 @@ class FactSwimTraining(ProcessedData):
         Index('idx_date', 'date_id'),
     )
     
-    training_record_id = Column(CHAR(14), primary_key=True, comment='训练记录ID')
+    training_record_id = Column(CHAR(14), primary_key=True, autoincrement=False, comment='训练记录ID')
     date_id = Column(Integer, nullable=False, default=0, comment='日期ID')
     training_type_id = Column(Integer, nullable=False, default=0, comment='训练类型ID')
     training_plan_id = Column(Integer, nullable=False, default=0, comment='训练计划ID')
