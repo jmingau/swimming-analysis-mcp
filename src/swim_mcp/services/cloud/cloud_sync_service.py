@@ -6,8 +6,9 @@ from logging import Logger
 from typing import Any
 
 from ..api.raw_file_service import RawFileUploadService, BatchUpsertMetadata
-from ..raw_parser import get_raw_file_parser, check_raw_file, RawFileNotSupportedError
+from ..raw_parser import get_raw_file_parser, check_raw_file, RawFileNotSupportedError, RawFileInvalidError
 from ...db.engine import DatabaseManager
+from ...db.enums import ParseStatusEnum
 from .base import BaseCloudStorageDriver, RemoteCloudFile
 
 
@@ -147,16 +148,27 @@ class CloudSyncService:
                     file_type=file_meta.file_type,
                 )
 
-                if existing and existing.file_hash == file_meta.file_hash:
-                    self.logger.warning(
-                        "Remote file already exists and is identical: %s", remote_file.remote_path
-                    )
-                    return CloudSyncResult(
-                        remote_file=remote_file,
-                        status="duplicate",
-                        duplicate=True,
-                        message="Remote file already synchronized"
-                    )
+                if existing:
+                    if existing.parse_status in {ParseStatusEnum.PARSED, ParseStatusEnum.CONFIRMED}:
+                        self.logger.warning(
+                            "Remote file already exists and is parsed: %s", remote_file.remote_path
+                        )
+                        return CloudSyncResult(
+                            remote_file=remote_file,
+                            status="duplicate",
+                            duplicate=True,
+                            message="Remote file already parsed"
+                        )
+                    if existing.file_hash == file_meta.file_hash:
+                        self.logger.warning(
+                            "Remote file already exists and is identical: %s", remote_file.remote_path
+                        )
+                        return CloudSyncResult(
+                            remote_file=remote_file,
+                            status="duplicate",
+                            duplicate=True,
+                            message="Remote file already synchronized"
+                        )
 
                 storage_path, safe_name = self.upload_service.save_uploaded_file(
                     content,
@@ -180,6 +192,13 @@ class CloudSyncService:
                 )
         except RawFileNotSupportedError as exc:
             self.logger.warning("Unsupported file format for %s: %s", remote_file.remote_path, exc)
+            return CloudSyncResult(
+                remote_file=remote_file,
+                status="skipped",
+                message=str(exc),
+            )
+        except RawFileInvalidError as exc:
+            self.logger.warning("Invalid file format for %s: %s", remote_file.remote_path, exc)
             return CloudSyncResult(
                 remote_file=remote_file,
                 status="skipped",

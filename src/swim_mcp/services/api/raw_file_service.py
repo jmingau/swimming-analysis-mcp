@@ -111,6 +111,15 @@ class RawFileUploadService:
                 file_type=file_meta.file_type,
             )
         if existing:
+            if existing.parse_status in {ParseStatusEnum.PARSED, ParseStatusEnum.CONFIRMED}:
+                logger.warning(
+                    "Skipping upload for owner/date/status: owner=%s date=%s status=%s existing_file_id=%s",
+                    file_owner,
+                    file_meta.swim_record_date,
+                    file_meta.parse_status,
+                    existing.file_id,
+                )
+                return existing
             if existing.file_hash == file_meta.file_hash:
                 logger.warning(
                     "Duplicate file detected by owner/date: owner=%s date=%s hash=%s",

@@ -16,6 +16,7 @@ class RawDataSourceEnum(str, enum.Enum):
     def __str__(self):
         return self.value
     
+    
 class RawFileTypeEnum(str, enum.Enum):
     """Raw data file type categories"""
     FIT = 'FIT'
@@ -38,6 +39,27 @@ class ConfirmStatusEnum(str, enum.Enum):
     PENDING = '待确认'
     CONFIRMED = '已确认'
     REJECTED = '拒绝'
+
+
+class RawParseAnomalyFlags(str, enum.Enum):
+    """Raw data anormal flags"""
+    SPLIT_MERGE = '误拆圈导致距离错误'
+    ERROR_DISTANCE = '距离错误但圈数对'
+    STROKE_MISMATCH = '泳姿识别有误'
+    POOL_LENGTH_WRONG = '池长设置错误'
+    MISS_ACTIVE_LENGTH = '丢失某个池长单圏'
+    REST_TIME_ERROR = '休息时间错误'
+    NO_STROKE = '无划臂'
+
+
+class RawParseTrainingFlags(str, enum.Enum):
+    """Raw data training flags"""
+    WARM_UP = '热身活动'
+    COOL_DOWN = '放松活动'
+    CONTINUOUS = '持续游'
+    NO_STROKE = '无划臂练习'
+    SINGLE_STROKE = '单臂分解练习'
+    REPETITION = '间歇练习'
 
 
 # ============================================
@@ -70,6 +92,7 @@ class SegmentTypeEnum(str, enum.Enum):
     BASIC = '基本'
     AGGREGATE = '聚合'
     MANUAL = '手动'
+    IDLE = '空闲'
 
 
 class HeartZoneEnum(str, enum.Enum):

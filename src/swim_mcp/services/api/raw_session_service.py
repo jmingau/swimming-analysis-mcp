@@ -3,9 +3,6 @@ from typing import Sequence
 
 from ...db.engine import DatabaseManager
 from ...services.elt_service import ELTService
-from ...utils.logger import setup_logger
-
-logger = setup_logger(__name__)
 
 
 def _parse_bool(value: str | bool | None) -> bool:
@@ -40,12 +37,5 @@ class RawSessionUploadService:
             llm_streaming=self._llm_streaming,
             llm_batch_size=self._llm_batch_size,
         )
-        logger.info("Uploading %d raw swim sessions through API", len(raw_rows))
-        result = elt_service.upload_raw_sessions(list(raw_rows), chunk_size=chunk_size)
-        logger.info(
-            "Raw swim session upload finished: success=%s processed=%d skipped=%d",
-            result.success,
-            result.processed,
-            result.skipped,
-        )
-        return result
+        
+        return elt_service.upload_raw_sessions(list(raw_rows), chunk_size=chunk_size)

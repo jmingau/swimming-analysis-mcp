@@ -29,8 +29,7 @@ load_dotenv()
 logger = setup_logger(__name__)
 
 # ── Application config ────────────────────────────────────────────────────────
-
-_root_dir = os.getenv("ROOT_DIR", str(Path.cwd()))
+_root_dir = os.getenv("ROOT_DIR", str(Path(__file__).parent.parent.parent.parent))
 RAW_FILE_LAYER_DIR = os.getenv(
     "RAW_FILE_LAYER_DIR",
     str(Path(_root_dir) / "data" / "raw_files"),
@@ -250,9 +249,16 @@ async def upload_raw_sessions(
 
     upload_service = RawSessionUploadService(db)
     try:
+        logger.info("Uploading %d raw swim sessions through API", len(swim_sessions))
         result = upload_service.upload_raw_sessions(
             [session.model_dump() for session in swim_sessions],
             chunk_size=1000,
+        )
+        logger.info(
+            "Raw swim session upload finished: success=%s processed=%d skipped=%d",
+            result.success,
+            result.processed,
+            result.skipped,
         )
     except Exception as e:
         eid = generate_error_id()

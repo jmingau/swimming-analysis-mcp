@@ -461,10 +461,13 @@ def normalize_swolf(convert_rate: float, swolf_raw: int, pool_length: str) -> in
     return swolf_raw
 
 
-def generate_training_record_id(record_date: str) -> str:
+def generate_training_record_id(record_date: str|datetime) -> str:
     """Generate a stable 14-char training_record_id..."""
     try:
-        dt = to_datetime(record_date)
+        if isinstance(record_date, str):
+            dt = to_datetime(record_date)
+        else:
+            dt = record_date
     except ValueError as e:
         raise ValueError(f"Invalid date for record_id: {record_date}") from e
     return dt.strftime("%Y%m%d%H%M%S")

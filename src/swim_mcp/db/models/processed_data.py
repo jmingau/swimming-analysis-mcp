@@ -15,7 +15,6 @@ from ..enums import (
     TrainPlanStatuEnum
 )
 from datetime import date
-from typing import Any
 
 
 # ============================================
