@@ -5,10 +5,11 @@ Contains models for the raw_data schema
 from sqlalchemy import (Column, String, Integer, SmallInteger, BigInteger, Enum as SQLEnum,
                         CHAR, DateTime, Float, UniqueConstraint, JSON, Index)
 from sqlalchemy.sql import func
+from datetime import datetime
 from .base import RawData
 from ..enums import (RawFileTypeEnum, ParseStatusEnum,
                      PoolLengthEnum, ConfirmStatusEnum, SegmentTypeEnum,
-                     HeartZoneEnum)
+                     HeartZoneEnum, RawSegmentWindowTypeEnum)
 
 
 class RawPersonalSwimmingData(RawData):
@@ -47,7 +48,7 @@ class RawPersonalSwimmingData(RawData):
     temperature = Column(SmallInteger, comment="水温,单位摄氏度")
     personal_feeling = Column(String(200), comment="个人感觉")
     remark = Column(String(2000), comment="其他信息")
-    created_at = Column(DateTime, default=func.current_timestamp(), comment='创建时间')
+    created_at = Column(DateTime, default=datetime.now, comment='创建时间')
 
 
 class RawDataFileMetadata(RawData):
@@ -82,8 +83,8 @@ class RawDataFileMetadata(RawData):
                     comment=f"文件状态：{[e.value for e in ParseStatusEnum]}")
     parse_error_message = Column(String(1000), comment='解析错误信息')
 
-    created_at = Column(DateTime, default=func.current_timestamp(), comment='创建时间')
-    updated_at = Column(DateTime, default=func.current_timestamp(), onupdate=func.current_timestamp(), comment='更新时间')
+    created_at = Column(DateTime, default=datetime.now, comment='创建时间')
+    updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now, comment='更新时间')
 
 
 class RawDataSwimSession(RawData):
@@ -105,22 +106,23 @@ class RawDataSwimSession(RawData):
 
     # 基本训练数据
     swim_style = Column(String(20), nullable=False, comment='泳姿名称')
-    duration = Column('duration_seconds', Float, nullable=False, comment="泳姿时长,单位秒")
+    duration_seconds = Column(Float, nullable=False, comment="泳姿时长,单位秒")
     moving_time = Column(Float, comment="运动时间,单位秒")
     rest_time = Column(Float, comment="休息时间,单位秒")
     pause_time = Column(Float, comment="暂停时间,单位秒")
     recovery_time = Column(Float, comment="恢复时间,单位秒")
-    distance = Column('distance_meters', SmallInteger, comment="泳姿距离,单位米")
+    distance_meters = Column(SmallInteger, comment="泳姿距离,单位米")
     pool_length = Column(SQLEnum(PoolLengthEnum, native_enum=True, 
                             values_callable=lambda e: [m.value for m in e]),
                     comment=f"泳池长度,可选：{[e.value for e in PoolLengthEnum]}")
+    num_active_lengths = Column(SmallInteger, comment="基本池长单圏数量")
     
     # 配速与划水
-    average_pace = Column('avg_pace_seconds_per_100m', Float, comment="泳姿配速,单位秒")
+    avg_pace_seconds_per_100m = Column(Float, comment="泳姿配速,单位秒")
     stroke_rate = Column(SmallInteger, comment="泳姿频率,单位/分")
-    stroke_distance = Column('stroke_distance_cm', SmallInteger, comment="泳姿距离,单位里米")
+    stroke_distance_cm = Column(SmallInteger, comment="泳姿距离,单位里米")
     stroke_count = Column(SmallInteger, comment="泳姿次数")
-    swolf = Column("avg_swolf", SmallInteger, comment="SWOLF值")
+    avg_swolf = Column(SmallInteger, comment="SWOLF值")
 
     # 心率
     avg_heart_rate = Column(SmallInteger, comment="平均心率,单位BPM")
@@ -135,11 +137,12 @@ class RawDataSwimSession(RawData):
     trainging_load_peak = Column(Float, comment="峰值训练负荷")
 
     # 环境信息
-    temperature = Column('water_temperature_c', SmallInteger, comment="水温,单位摄氏度")
+    water_temperature_c = Column(SmallInteger, comment="水温,单位摄氏度")
 
     # 标签
-    training_flag = Column(JSON, default=list, comment='解析程序简单识别的训练标签')
+    training_flag = Column(String(50), comment='解析程序简单识别的训练标签')
     anomaly_flags = Column(JSON, default=list, comment='解析程序简单识别的数据异常标签')
+    anomaly_fixed_status = Column(JSON, default=dict, comment='数据异常标签的修正状态，格式：{标签名: {session:True/False, segment:True/False}}')
 
     # 需要手动补充
     medley_style = Column(String(50), comment='混合泳姿名称')
@@ -158,8 +161,8 @@ class RawDataSwimSession(RawData):
                     comment=f"确认状态：{[e.value for e in ConfirmStatusEnum]}")
     confirmed_at = Column(DateTime, comment='确认时间')
 
-    created_at = Column(DateTime, default=func.current_timestamp(), comment='创建时间')
-    updated_at = Column(DateTime, default=func.current_timestamp(), onupdate=func.current_timestamp(), comment='更新时间')
+    created_at = Column(DateTime, default=datetime.now, comment='创建时间')
+    updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now, comment='更新时间')
 
 
 class RawDataSwimSegment(RawData):
@@ -172,13 +175,15 @@ class RawDataSwimSegment(RawData):
     
     segment_id = Column(Integer, primary_key=True, autoincrement=True, comment='泳段ID')
     session_id = Column(CHAR(14), nullable=False, comment='原始训练记录ID')
-    file_id = Column(Integer, nullable=False, comment='原始数据文件ID')
-    source_type = Column(SQLEnum(RawFileTypeEnum, native_enum=True, 
+    file_id = Column(JSON, default=list, nullable=False, comment='原始数据文件ID')
+    source_type = Column(JSON, default=list, nullable=False,
+                    comment=f"原始数据文件类型：{[e.value for e in RawFileTypeEnum]}")
+    window_type = Column(SQLEnum(RawSegmentWindowTypeEnum, native_enum=True, 
                             values_callable=lambda e: [m.value for m in e]),
-                    comment=f"文件类型：{[e.value for e in RawFileTypeEnum]}")
+                    comment=f"文件类型：{[e.value for e in RawSegmentWindowTypeEnum]}")
     
-    start_time = Column("segment_start_time", DateTime, nullable=False, comment='开始日期,格式：YYYY-MM-DD HH:MM:SS')
-    end_time = Column("segment_end_time", DateTime, nullable=False, comment='结束日期,格式：YYYY-MM-DD HH:MM:SS')
+    start_time = Column(DateTime, nullable=False, comment='开始日期,格式：YYYY-MM-DD HH:MM:SS')
+    end_time = Column(DateTime, nullable=False, comment='结束日期,格式：YYYY-MM-DD HH:MM:SS')
     
     # 游泳开始时间（精确到分钟）
     record_date = Column(DateTime, nullable=False, comment='记录日期,格式：YYYY-MM-DD HH:MM:SS')
@@ -187,20 +192,20 @@ class RawDataSwimSegment(RawData):
     segment_type = Column(SQLEnum(SegmentTypeEnum, native_enum=True,
                                   values_callable=lambda e: [m.value for m in e]),
                         comment=f"泳段类型,可选：{[e.value for e in SegmentTypeEnum]}")
-    swim_style = Column("segment_stroke", String(50), comment='泳姿')
-    distance_meters = Column("segment_distance_meters", SmallInteger, comment='泳段距离,单位米')
-    duration_seconds = Column("segment_duration_seconds", Float, nullable=False, comment='泳段时长,单位秒')
-    avg_pace_seconds_per_100m = Column("segment_pace_seconds_per_100m", Float, comment='泳段配速,单位秒/100米')
-    avg_swolf = Column("segment_swolf", SmallInteger, comment='泳段SWOLF值')
-    avg_heart_rate = Column("segment_avg_heart_rate", SmallInteger, comment='泳段平均心率,单位BPM')
-    max_heart_rate = Column("segment_max_heart_rate", SmallInteger, comment='泳段最大心率,单位BPM')
-    min_heart_rate = Column("segment_min_heart_rate", SmallInteger, comment='泳段最小心率,单位BPM')
-    calories_burned = Column("segment_calories_burned", SmallInteger, comment='泳段最小心率,单位BPM')
-    stroke_rate = Column("segment_stroke_rate", SmallInteger, comment='泳段泳姿频率,单位每秒')
-    stroke_count = Column("segment_stroke_count", SmallInteger, comment='分段划水次数')
-    water_temperature_c = Column('water_temperature_c', SmallInteger, comment="水温,单位摄氏度")
+    swim_style = Column(String(50), comment='泳姿')
+    distance_meters = Column(SmallInteger, comment='泳段距离,单位米')
+    duration_seconds = Column(Float, nullable=False, comment='泳段时长,单位秒')
+    avg_pace_seconds_per_100m = Column(Float, comment='泳段配速,单位秒/100米')
+    avg_swolf = Column(SmallInteger, comment='泳段SWOLF值')
+    avg_heart_rate = Column(SmallInteger, comment='泳段平均心率,单位BPM')
+    max_heart_rate = Column(SmallInteger, comment='泳段最大心率,单位BPM')
+    min_heart_rate = Column(SmallInteger, comment='泳段最小心率,单位BPM')
+    calories_burned = Column(SmallInteger, comment='泳段卡路里消耗,单位卡路里')
+    stroke_rate = Column(SmallInteger, comment='泳段泳姿频率,单位每秒')
+    stroke_count = Column(SmallInteger, comment='分段划水次数')
+    water_temperature_c = Column(SmallInteger, comment="水温,单位摄氏度")
 
-    created_at = Column(DateTime, default=func.current_timestamp(), comment='创建时间')
+    created_at = Column(DateTime, default=datetime.now, comment='创建时间')
 
 
 class RawDataHeartRateZone(RawData):
@@ -229,7 +234,7 @@ class RawDataHeartRateZone(RawData):
     zone_percentage = Column(SmallInteger, nullable=False, comment="心率区时间百分比,单位百分比")
     zone_seconds = Column(SmallInteger, nullable=False, comment="心率区累计时间,单位秒")
 
-    created_at = Column(DateTime, default=func.current_timestamp(), comment='创建时间')
+    created_at = Column(DateTime, default=datetime.now, comment='创建时间')
 
 
 class RawDataSwimSample(RawData):
@@ -251,12 +256,12 @@ class RawDataSwimSample(RawData):
     record_date = Column(DateTime, nullable=False, comment='记录日期,格式：YYYY-MM-DD HH:MM:SS')
 
     sample_timestamp = Column(DateTime, nullable=False, comment='采样时间点')
-    heart_rate_bpm = Column("sample_heart_rate", SmallInteger, comment="心率,单位BPM")
-    avg_pace_seconds_per_100m = Column("sample_pace_seconds_per_100m", Float, comment='采样点配速,单位秒/100米')
-    water_temperature_c = Column("sample_temperature_c", SmallInteger, comment="水温（摄氏度)")
-    distance_meters = Column("sample_distance_meters", SmallInteger, comment='采样点距离,单位米')
+    heart_rate_bpm = Column(SmallInteger, comment="心率,单位BPM")
+    avg_pace_seconds_per_100m = Column(Float, comment='采样点配速,单位秒/100米')
+    water_temperature_c = Column(SmallInteger, comment="水温（摄氏度)")
+    distance_meters = Column(SmallInteger, comment='采样点距离,单位米')
 
-    created_at = Column(DateTime, default=func.current_timestamp(), comment='创建时间')
+    created_at = Column(DateTime, default=datetime.now, comment='创建时间')
 
 
 class RawDataSwimEvent(RawData):
@@ -285,7 +290,7 @@ class RawDataSwimEvent(RawData):
     total_lengths = Column(SmallInteger, comment='总泳圈数')
     distance_meters = Column(SmallInteger, comment='采样点距离,单位米')
 
-    created_at = Column(DateTime, default=func.current_timestamp(), comment='创建时间')
+    created_at = Column(DateTime, default=datetime.now, comment='创建时间')
 
 
 __all__ = [

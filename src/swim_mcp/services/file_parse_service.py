@@ -12,22 +12,30 @@ src/swim_mcp/services/file_parse_service.py
    - 在JSON的采样时序数据中，包含一些事件数据，它可以还原到整个手表从开始到结束的记录过程，建议考虑保存留用
 4. 纠正/补充 → 确认并更新解析表，再交由ELT去做数据同步到事实/维度表
 """
-from sqlalchemy import select, update
+from sqlalchemy import select, update, delete
 from typing import Any, Dict, Callable, Tuple, List, Optional
 from pathlib import Path
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from collections.abc import Iterable
 import pandas as pd
+import numpy as np
+import re
+from sqlalchemy.orm import Session
 
 from ..db.models import (RawDataFileMetadata, DimTrainingPlans, RawDataSwimSession,
                          RawDataHeartRateZone, RawDataSwimSegment, RawDataSwimEvent,
                          RawDataSwimSample)
 from ..db.engine import DatabaseManager
-from ..db.enums import ParseStatusEnum, RawFileTypeEnum, RawParseTrainingFlags, SegmentTypeEnum
+from ..db.enums import (ParseStatusEnum, RawFileTypeEnum, RawParseTrainingFlags,
+                        SegmentTypeEnum, ConfirmStatusEnum, RawSegmentWindowTypeEnum,
+                        RawParseAnomalyFlags, PoolLengthEnum, RawEventNameEnum, 
+                        RawEventTypeEnum)
 from ..db.utils import get_upsert_stmt
-from .raw_parser import get_raw_file_parser, RawFileSwimData
+from .raw_parser import get_raw_file_parser, RawFileSwimData, RawFileParser
 from ..utils.logger import setup_logger, generate_error_id
+from ..utils.metric_calculate import (get_avg_pace_per_100m, get_avg_stroke_distance_cm, 
+                                      get_avg_stroke_rate, get_avg_swolf)
 
 logger = setup_logger(__name__)
 
@@ -42,16 +50,19 @@ class FileParseServiceConfig:
 
 @dataclass
 class MergedParseResult:
-    file_id: set
-    source_type: set
-    swim_session: Dict[str, Any]
-    swim_segments: List[Dict[str, Any]]
-    swim_heart_rate_zones: List[Dict[str, Any]]
-    swim_samples: List[Dict[str, Any]]
-    swim_events: List[Dict[str, Any]] = None
+    session_ids: set[str] = field(default_factory=set)    # 会话ID集合（通常只有一个，但也可能存在多个文件解析出同一会话的情况），用于之后查询数据库再合并处理
+    file_ids: Dict[str, set[str]] = field(default_factory=dict)   # 成功解析来源文件ID集合（可能来自多个文件），，格式：{session_id: set(file_ids),...}
+    swim_sessions: Dict[str, Dict[str, Any]] = field(default_factory=dict) # 会话数据，格式：{session_id: session,...}
+    swim_segments: Dict[str, List[Dict[str, Any]]] = field(default_factory=dict)  # 分段数据，格式：{session_id: segments,...}
+    swim_heart_rate_zones:Dict[str, List[Dict[str, Any]]] = field(default_factory=dict)   # 心率区间数据，格式：{session_id: hr_zones,...}
+    swim_samples: Dict[str, List[Dict[str, Any]]] = field(default_factory=dict) # 采样点数据，格式：{session_id: samples,...}
+    swim_events: Dict[str, List[Dict[str, Any]]] = field(default_factory=dict) # 事件数据，格式：{session_id: events,...}，通常只有JSON文件才有
 
 
 class FileParseService:
+    """文件解析服务核心类，提供从原始文件到数据库的完整解析流程。"""
+    _IN_QUERY_MAX_ = 500  # SQL IN 查询的单次最大参数数量，超过时需要分批处理
+
     def __init__(self, config: FileParseServiceConfig):
         self._config = config
 
@@ -69,20 +80,18 @@ class FileParseService:
             {
                 "total_files": int,
                 "total_failed": int,
-                "total_merged": int,
-                "last_swim_record_date": str | None,  # 本次处理中最后一条游泳日期
+                "total_merged": int
             }
         """
         total_files = 0
         total_failed = 0
         total_merged = 0
-        last_swim_record_date = None
 
         try:
             # ── 1. 获取待处理文件 ─────────────────────────────────────────
             pending_files = self.get_pending_files(start_date, end_date)
             if not pending_files:
-                logger.info("No pending files found (%s ~ %s)", start_date, end_date)
+                logger.warning("No pending files found (%s ~ %s)", start_date, end_date)
                 return {"total_files": 0, "total_failed": 0, "total_merged": 0,
                         "last_swim_record_date": None}
             total_files = len(pending_files)
@@ -92,33 +101,21 @@ class FileParseService:
             )
 
             # ── 2. 解析文件（逐个，失败不阻断） ─────────────────────────────
-            parse_result, failed_ids = self.parse_pending_files(pending_files)
-            total_failed = len(failed_ids)
-            if failed_ids:
-                logger.warning(
-                    "Parsed %d/%d files, %d failed: %s",
-                    total_files - total_failed, total_files, total_failed, failed_ids,
-                )
-            else:
-                logger.info("All %d files parsed successfully", total_files)
-
-            # ── 提取最后游泳日期（成功的文件中） ───────────────────────────
-            processed_file_dates = [
-                f.swim_record_date for f in pending_files
-                if f.file_id not in failed_ids
-            ]
-            if processed_file_dates:
-                last_dt = max(processed_file_dates)
-                last_swim_record_date = last_dt.strftime("%Y-%m-%d %H:%M:%S") if not isinstance(last_dt, str) else str(last_dt)[:19]
+            parse_result, failed_files = self.parse_pending_files(pending_files)
+            total_failed = len(failed_files)
+            if failed_files:
+                self._mark_file_error(failed_files)
 
             if not parse_result:
-                logger.info("No parseable data after file parsing, stopping.")
+                logger.warning("No parseable data after file parsing, stopping.")
                 return {"total_files": total_files, "total_failed": total_failed,
-                        "total_merged": 0, "last_swim_record_date": last_swim_record_date}
+                        "total_merged": 0}
 
             # ── 3. 合并同日期的 FIT + JSON ─────────────────────────────────
             merged_results = self.merge_parse_result(parse_result)
-            total_merged = len(merged_results)
+            #print(merged_results.swim_sessions)
+            #exit(0)
+            total_merged = len(merged_results.session_ids)
             logger.info("Merged into %d session record(s)", total_merged)
 
             # ── 4. AI 智能体纠正（可选）────────────────────────────────────
@@ -128,7 +125,7 @@ class FileParseService:
                 logger.info("AI agent correction completed")
 
             # ── 5. 保存 + 更新状态 ────────────────────────────────────────
-            self._save_merged_data(merged_results, failed_ids)
+            self._save_merged_data(merged_results)
             logger.info(
                 "Process completed: %d files, %d sessions, %d failed",
                 total_files, total_merged, total_failed,
@@ -137,8 +134,7 @@ class FileParseService:
             return {
                 "total_files": total_files,
                 "total_failed": total_failed,
-                "total_merged": total_merged,
-                "last_swim_record_date": last_swim_record_date,
+                "total_merged": total_merged
             }
 
         except Exception:
@@ -148,7 +144,7 @@ class FileParseService:
             )
             raise
 
-    def get_pending_files(self, start_date: str=None, end_date: str=None) -> list[RawDataFileMetadata]:
+    def get_pending_files(self, start_date: str=None, end_date: str=None) -> list[Dict[str, Any]]:
         """获取待处理的文件列表（按游泳日期升序排列）。
 
         Returns:
@@ -161,22 +157,23 @@ class FileParseService:
             conditions.append(RawDataFileMetadata.swim_record_date <= f"{end_date} 23:59:59")
 
         _db_manager = self._config.db_manager
+        file_metas = []
         with _db_manager.read_session() as session:
             stmt = (
                 select(RawDataFileMetadata)
                 .where(*conditions)
                 .order_by(RawDataFileMetadata.swim_record_date.asc())
             )
-            rows = session.execute(stmt).scalars().all()
-            # 在 session 关闭前 expunge，避免 DetachedInstanceError
-            for row in rows:
-                session.expunge(row)
-        logger.debug("Found %d pending file(s)", len(rows))
-        return rows
+            _query_result = session.execute(stmt).scalars()
+            for r in _query_result:
+                file_metas.append(r.to_dict(time_format=None))
+
+        logger.debug("Found %d pending file(s)", len(file_metas))
+        return file_metas
     
     def parse_pending_files(
-        self, pending_files: list[RawDataFileMetadata],
-    ) -> tuple[Dict[str, Dict[str, RawFileSwimData]], set[int]]:
+        self, pending_files: list[Dict[str, Any]],
+    ) -> tuple[Dict[str, Dict[str, RawFileSwimData]], list[dict]]:
         """逐个解析待处理文件。
 
         每个文件独立 try/except，失败时自动标记为 ERROR 状态并跳过，
@@ -186,116 +183,118 @@ class FileParseService:
             (按日期分组的解析结果, 解析失败的 file_id 集合)
         """
         result: Dict[str, Dict[str, RawFileSwimData]] = defaultdict(dict)
-        failed_ids: set[int] = set()
+        failed_files: list[dict] = []
         raw_file_layer_dir = Path(self._config.raw_file_layer_dir)
 
         for idx, file_meta in enumerate(pending_files, start=1):
-            file_path = raw_file_layer_dir / file_meta.file_path
+            file_path = raw_file_layer_dir / file_meta.get("file_path")
             logger.debug(
                 "[%d/%d] Parsing file_id=%d: %s",
-                idx, len(pending_files), file_meta.file_id, file_meta.file_name,
+                idx, len(pending_files), file_meta.get("file_id"), file_meta.get("file_name"),
             )
             try:
-                file_parser = get_raw_file_parser(file_path, file_meta.file_id)
+                file_parser = get_raw_file_parser(file_path, file_meta.get("file_id"))
                 parse_data = file_parser.parse()
             except Exception:
                 eid = generate_error_id()
                 logger.exception(
                     "[%s] Failed to parse file_id=%d (%s)",
-                    eid, file_meta.file_id, file_meta.file_name,
+                    eid, file_meta.get("file_id"), file_meta.get("file_name"),
                 )
                 # 标记为错误状态
-                self._mark_file_error(file_meta.file_id, f"[{eid}] Parse error")
-                failed_ids.add(file_meta.file_id)
+                failed_files.append({
+                    "file_id": file_meta.get("file_id"),
+                    "parse_status": ParseStatusEnum.ERROR.value,
+                    "parse_error_message": f"[{eid}] Parse error",
+                    "updated_at": pd.Timestamp.now(),
+                })
                 continue
 
-            record_date = file_meta.swim_record_date
+            record_date = file_meta.get("swim_record_date")
             if not isinstance(record_date, str):
-                record_date = record_date.strftime("%Y-%m-%d %H:%M:%S")
+                record_date = record_date.strftime("%Y-%m-%d %H:%M:00")
             result[record_date][parse_data.source_type] = parse_data
 
-        if failed_ids:
-            logger.warning("Parsing completed: %d success, %d failed", len(pending_files) - len(failed_ids), len(failed_ids))
-        return result, failed_ids
+        if failed_files:
+            logger.warning("Parsing completed: %d success, %d failed", len(pending_files) - len(failed_files), len(failed_files))
+        return dict(result), failed_files
 
-    def _mark_file_error(self, file_id: int, message: str) -> None:
+    def _mark_file_error(self, failed_files: list[dict]) -> None:
         """将单个文件标记为 ERROR 状态（通常发生于解析异常时）。"""
         try:
             _db_manager = self._config.db_manager
             with _db_manager.write_session() as session:
-                session.execute(
-                    update(RawDataFileMetadata)
-                    .where(RawDataFileMetadata.file_id == file_id)
-                    .values(
-                        parse_status=ParseStatusEnum.ERROR.value,
-                        parse_error_message=message,
-                    )
-                )
-                session.flush()
+                for chunk in range(0, len(failed_files), self._IN_QUERY_MAX_):
+                    stmt = get_upsert_stmt(session, failed_files[chunk:chunk + self._IN_QUERY_MAX_], RawDataFileMetadata,
+                                        ["file_id"], "do_update",
+                                        ["parse_status", "parse_error_message", "updated_at"])
+                    session.execute(stmt)
         except Exception:
             logger.exception(
-                "[%s] Failed to mark file_id=%d as ERROR",
-                generate_error_id(), file_id,
+                "[%s] Failed to mark %d failed files as ERROR",
+                generate_error_id(), len(failed_files),
             )
     
-    def merge_parse_result(self, parse_result: Dict[str, Dict[str, RawFileSwimData]]) -> Dict[str, MergedParseResult]:
+    def merge_parse_result(self, parse_result: Dict[str, Dict[str, RawFileSwimData]]) -> MergedParseResult:
         """
         合并解析结果
         1. 如果同时存在FIT和JSON解析数据，汇总信息和心率数据优先采用FIT，而分段数据则优先采用JSON，采样数据优化FIT，事件数据优化JSON
         2. 只有单个JSON/FIT 数据时，不用考虑优化级别，再训练标签再去处理
         """
-        merged_results = {}
+        merged_results = MergedParseResult()
 
         for record_date, sources in parse_result.items():
             fit_data = sources.get(RawFileTypeEnum.FIT.value)
             json_data = sources.get(RawFileTypeEnum.JSON.value)
 
             if fit_data and json_data:
-                swim_session = self._merge_swim_session(fit_data.swim_session, json_data.swim_session)
+                swim_session = self._merge_swim_session({
+                    RawFileTypeEnum.FIT.value: fit_data.swim_session,
+                    RawFileTypeEnum.JSON.value: json_data.swim_session
+                })
                 swim_segments = self._merge_swim_segments({
-                    RawFileTypeEnum.FIT.value: fit_data,
-                    RawFileTypeEnum.JSON.value: json_data
-                }, swim_session)
+                    RawFileTypeEnum.FIT.value: fit_data.swim_length_segments + fit_data.swim_lap_segments,
+                    RawFileTypeEnum.JSON.value: json_data.swim_length_segments + json_data.swim_lap_segments
+                })
                 swim_heart_rate_zones = fit_data.swim_heart_rate_zones or json_data.swim_heart_rate_zones
                 swim_samples = fit_data.swim_samples or json_data.swim_samples
-                swim_events = json_data.swim_events or None
+                swim_events = json_data.swim_events
             elif fit_data:
-                swim_session = fit_data.swim_session
-                swim_session['file_id'] = [swim_session['file_id']]
-                swim_session['source_type'] = [swim_session['source_type']]
-                swim_segments = self._merge_swim_segments(fit_data, swim_session, key=RawFileTypeEnum.FIT.value)
+                swim_session = self._merge_swim_session({RawFileTypeEnum.FIT.value: fit_data.swim_session}, False)
+                swim_segments = self._merge_swim_segments({
+                    RawFileTypeEnum.FIT.value: fit_data.swim_length_segments + fit_data.swim_lap_segments
+                })
                 swim_heart_rate_zones = fit_data.swim_heart_rate_zones
                 swim_samples = fit_data.swim_samples
-                swim_events = None
+                swim_events = []
             elif json_data:
-                swim_session = json_data.swim_session
-                swim_session['file_id'] = [swim_session['file_id']]
-                swim_session['source_type'] = [swim_session['source_type']]
-                swim_segments = self._merge_swim_segments(json_data, swim_session, key=RawFileTypeEnum.JSON.value)
+                swim_session = self._merge_swim_session({RawFileTypeEnum.JSON.value: json_data.swim_session}, False)
+                swim_segments = self._merge_swim_segments({
+                    RawFileTypeEnum.JSON.value: json_data.swim_length_segments + json_data.swim_lap_segments
+                })
                 swim_heart_rate_zones = json_data.swim_heart_rate_zones
                 swim_samples = json_data.swim_samples
                 swim_events = json_data.swim_events
             else:
                 continue
-            swim_plan = self._get_swim_plan(record_date)
+            #做错误编程修复
+            swim_session, swim_segments = self._fix_anomaly_datas(swim_session, swim_segments, swim_events)
+
             swim_session['medley_style'] = None
             swim_session['training_type'] = None
-            swim_session['training_plan'] = None
-            if swim_plan:
-                swim_session['training_plan'] = swim_plan.training_plan_name
-            merged_results[record_date] = MergedParseResult(**{
-                'file_id': set(swim_session['file_id']),
-                'source_type': set(swim_session['source_type']),
-                'swim_session': swim_session,
-                'swim_segments': swim_segments,
-                'swim_heart_rate_zones': swim_heart_rate_zones,
-                'swim_samples': swim_samples,
-                'swim_events': swim_events
-            })
+            swim_session['training_plan'] = self._get_swim_plan(record_date)
+
+            merged_results.session_ids.add(swim_session['session_id'])
+            merged_results.file_ids[swim_session['session_id']] = set(swim_session['file_id'])
+            merged_results.swim_sessions[swim_session['session_id']] = swim_session
+            merged_results.swim_segments[swim_session['session_id']] = swim_segments
+            merged_results.swim_heart_rate_zones[swim_session['session_id']] = swim_heart_rate_zones
+            merged_results.swim_samples[swim_session['session_id']] = swim_samples
+            merged_results.swim_events[swim_session['session_id']] = swim_events or []
 
         return merged_results
     
-    def _merge_swim_session(self, fit_session: Dict[str, Any], json_session: Dict[str, Any]) -> Dict[str, Any]:
+    def _merge_swim_session(self, data_source: Dict[str, Dict[str, Any]], all: bool = True) -> Dict[str, Any]:
         """
         合并游泳会话数据
         如果同时存在FIT和JSON数据，按如下规则进行合并：
@@ -305,8 +304,8 @@ class FileParseService:
         4. 练习标签数据：持续游和间歇游采用JSON数据，其他数据采用FIT数据
 
         Args:
-            fit_session: FIT数据会话数据
-            json_session: JSON数据会话数据
+            data_source (dict): 数据源，格式：{FIT: fit_session, JSON: json_session}
+            all (bool, optional): 数据源是否同时包括FIT和JSON。 Defaults to True.
 
         Returns:
             Dict[str, Any]: 合并后的会话数据
@@ -319,6 +318,7 @@ class FileParseService:
             'duration_seconds': (_extract, {'key': RawFileTypeEnum.JSON.value}),
             'distance_meters': (_extract, {'key': RawFileTypeEnum.FIT.value}),
             'pool_length': (_extract, {'key': RawFileTypeEnum.JSON.value}),
+            'num_active_lengths': (_extract, {'key': RawFileTypeEnum.JSON.value}),
             'pause_time': (_extract, {'key': RawFileTypeEnum.JSON.value}),
             'calories_burned': (_extract, {'key': RawFileTypeEnum.FIT.value}),
             'recovery_time': (_extract, {'key': RawFileTypeEnum.JSON.value}),
@@ -341,25 +341,103 @@ class FileParseService:
             'stroke_distance_cm': (_extract, {'key': RawFileTypeEnum.JSON.value}),
             'rest_time': (_extract, {'key': RawFileTypeEnum.JSON.value}),
             'training_flag': _merge_training_flag,
-            'anomaly_flags': (_merge, {})
+            'anomaly_flags': (_merge, {}),
+            'anomaly_fixed_status': _merge_anomaly_fixed_status,
         }
-        data_source = {
-            RawFileTypeEnum.FIT.value: fit_session,
-            RawFileTypeEnum.JSON.value: json_session
-        }
-        merge_result = {}
+        swim_session = {}
         for field, extractor in session_map.items():
-            merge_result[field] = _call_extractor(data_source, field, extractor)
+            swim_session[field] = _call_extractor(data_source, field, extractor)
+        # 合并后再根据remark字段信息进行一轮泳姿和个人感觉信息提取，以及错误信息提取
+        training_flag, swim_style, personal_feeling = _extract_swim_training_style_feeling(swim_session.get('remark'))
+        remark_anomaly_flags = _extract_anomaly_flags(swim_session.get('remark'))
+        new_anomaly_flags = set()
+        new_anomaly_fixed_status = defaultdict(dict)
+        if remark_anomaly_flags:
+            new_anomaly_flags |= remark_anomaly_flags
+            for f in remark_anomaly_flags:
+                new_anomaly_fixed_status[f] = {fd: False for fd in RawFileParser.ANOMALY_FLAG_FIXING_SECTION.get(f)}
+    
+        if training_flag:
+            if training_flag != swim_session['training_flag']:
+                if training_flag == RawParseTrainingFlags.NO_STROKE.value:
+                    new_anomaly_flags.add(RawParseAnomalyFlags.NO_STROKE.value)
+                    new_anomaly_fixed_status[RawParseAnomalyFlags.NO_STROKE.value] = {
+                            'session': False,
+                            'segment': False,
+                        }
+                elif training_flag in [RawParseTrainingFlags.CONTINUOUS.value, 
+                                       RawParseTrainingFlags.WARM_UP.value,
+                                       RawParseTrainingFlags.COOL_DOWN.value]:
+                    # 持续游，再来判断休息时间异常情况
+                    if RawParseAnomalyFlags.REST_TIME_ERROR.value not in new_anomaly_flags:
+                        # 这里只做简单阀值判断，如果休息时间超过10秒，则认为有错误
+                        if swim_session['rest_time'] > 10:
+                            new_anomaly_flags.add(RawParseAnomalyFlags.REST_TIME_ERROR.value)
+                            new_anomaly_fixed_status[RawParseAnomalyFlags.REST_TIME_ERROR.value] = {
+                                'session': False,
+                                'segment': False,
+                            }
 
-        return merge_result
+                swim_session['training_flag'] = training_flag
+
+        if personal_feeling:
+            swim_session['personal_feeling'] = personal_feeling
+
+        if swim_style:
+            # 备注的泳姿，还要如从文件识别的做校验文件识别是否失误
+            if swim_session['swim_style'] != swim_style:
+                swim_session['swim_style'] = swim_style
+                new_anomaly_flags.add(RawParseAnomalyFlags.STROKE_MISMATCH.value)
+                new_anomaly_fixed_status[RawParseAnomalyFlags.STROKE_MISMATCH.value] = {
+                    'session': True,
+                    'segment': False,
+                }
         
-    def _merge_swim_segments(self, data_source: RawFileSwimData|Dict[str, RawFileSwimData],
-                             swim_session: dict, key: str=None) -> List[Dict[str, Any]]:
+        # 当数据源同时包括FIT和JSON数据时，去针对对比两者的距离来判断相关异常问题：多分折单圏，或者池长设置错误给之后的修正做准备
+        if all and swim_session['training_flag'] not in [RawParseTrainingFlags.NO_STROKE.value, RawParseTrainingFlags.SINGLE_STROKE.value]:
+            # 排除无划臂活动
+            fit_distance = data_source.get(RawFileTypeEnum.FIT.value, {}).get('distance_meters')
+            json_distance = data_source.get(RawFileTypeEnum.JSON.value, {}).get('distance_meters')
+            if fit_distance and json_distance and fit_distance != json_distance:
+                # 两者不相等，即是FIT做了距离修正，表示距离数据异常，而JSON已明确识别出“距离错误而圏数对”的异常
+                # 所以在此只需要做“多分折单圏”，或者“池长设置错误”的识别
+                pool_length = int(swim_session.get('pool_length').rstrip('m'))
+                num_active_lengths = swim_session.get('num_active_lengths')
+                new_pool_length = round(fit_distance / num_active_lengths)
+                _temp_anomaly_flags = set()
+                if new_pool_length in [25, 50]:
+                    # 纯池长错误的可能
+                    if new_pool_length != pool_length:
+                        # 不相等，即池长设置错误
+                        _temp_anomaly_flags.add(RawParseAnomalyFlags.POOL_LENGTH_WRONG.value)
+                else:
+                    # 多分折单圏的存在 
+                    _temp_anomaly_flags.add(RawParseAnomalyFlags.SPLIT_MERGE.value)
+                    if fit_distance > json_distance:
+                        # 存在错误池长（实是50米，但记录是25米），而另一池长错误（实25米，记录是50米）难以识别，所以这里忽略交由人工处理
+                        _temp_anomaly_flags.add(RawParseAnomalyFlags.POOL_LENGTH_WRONG.value)
+                new_anomaly_flags |= _temp_anomaly_flags
+                for f in _temp_anomaly_flags:
+                    new_anomaly_fixed_status[f] = {fd: False for fd in RawFileParser.ANOMALY_FLAG_FIXING_SECTION.get(f)}
+        
+        # 处理异常标签和处理状态
+        swim_session['anomaly_flags'] = _merge({
+            RawFileTypeEnum.FIT.value: {'anomaly_flags': swim_session['anomaly_flags']},
+            RawFileTypeEnum.JSON.value: {'anomaly_flags': new_anomaly_flags},
+        }, 'anomaly_flags')
+        swim_session['anomaly_fixed_status'] = _merge_anomaly_fixed_status({
+                RawFileTypeEnum.FIT.value: {'anomaly_fixed_status': swim_session['anomaly_fixed_status']},
+                RawFileTypeEnum.JSON.value: {'anomaly_fixed_status': dict(new_anomaly_fixed_status)},
+            }, 'anomaly_fixed_status')
+
+        return swim_session
+        
+    def _merge_swim_segments(self, data_source: Dict[str, List[Dict[str, Any]]]) -> List[Dict[str, Any]]:
         """
         合并游泳段数据
         如果同时存在FIT和JSON数据，按如下规则进行合并：
-        1. 池长单圏数据：JSON数据优化，FIT补充空闲的分段数据
-        2. 手动单圈数据：JSON数据优化
+        1. 池长单圏数据：JSON数据优先，FIT补充空闲的分段数据
+        2. 手动单圈数据：JSON数据优先
         
         如果仅FIT 或者 JSON数据，规则为：
         1. 手动单圈数据：FIT时，为空
@@ -369,72 +447,149 @@ class FileParseService:
         - 无划臂/单臂：手动单圈数据，做过滤技术指标数据，设置为0
 
         Args:
-            data_source: 数据源，包含FIT和JSON数据
+            data_source: 数据源，包含FIT和JSON的分段数据
             swim_session: 游泳会话数据，包含训练标志，用于判断数据来源
-            key: 数据源的键，默认为None代表同时存在FIT和JSON数据
 
         Returns:
             List[Dict[str, Any]]: 合并后的游泳段数据
         """
-        pool_length_training_flags = [RawParseTrainingFlags.CONTINUOUS, RawParseTrainingFlags.COOL_DOWN,
-                                      RawParseTrainingFlags.REPETITION, RawParseTrainingFlags.WARM_UP]
-        manual_training_flags = [RawParseTrainingFlags.SINGLE_STROKE, RawParseTrainingFlags.NO_STROKE]
-        if swim_session['training_flag'] in pool_length_training_flags:
-            if key is None:
-                fit_data = data_source.get(RawFileTypeEnum.FIT.value)
-                json_data = data_source.get(RawFileTypeEnum.JSON.value)
-                fit_df = pd.DataFrame(fit_data.swim_length_segments)
-                # 获取FIT基本段
-                fit_df_base = fit_df[fit_df["segment_type"]==SegmentTypeEnum.BASIC.value]
-                fit_df_base.reset_index(drop=True,inplace=True)
-                # 合并数据
-                json_df = pd.DataFrame(json_data.swim_length_segments)
-                combine_df = fit_df_base.combine_first(json_df)
-                segments_df = fit_df.set_index('start_time').combine_first(combine_df.set_index('start_time'))
-                # 重置索引和排序号
-                segments_df.sort_index(inplace=True)
-                segments_df['segment_number'] = list(range(1,len(segments_df)+1))
-                return segments_df.reset_index().to_dict(orient='records')
-            else:
-                return data_source.swim_length_segments
-        elif swim_session['training_flag'] in manual_training_flags:
-            if key is None:
-                json_data = data_source.get(RawFileTypeEnum.JSON.value)
-                segments = json_data.swim_lap_segments
-            else:
-                segments = data_source.swim_lap_segments
-            if not segments:
-                return []
-            # 做过滤技术指标数据，设置为0
-            filter_metrics = {'distance_meters', 'duration_seconds', 'avg_pace_seconds_per_100m', 
-                              'avg_swolf', 'stroke_rate','stroke_count'}
-            segments_df = pd.DataFrame(segments)
-            segments_df[filter_metrics] = 0
-            segments_df.loc[segments_df.index % 2 == 0, 'segment_type'] = SegmentTypeEnum.MANUAL.value
-            segments_df.loc[segments_df.index % 2 == 1, 'segment_type'] = SegmentTypeEnum.IDLE.value
-            if swim_session['distance_meters'] > 0 and swim_session['pool_length'] is not None:
-                segments_df.loc[segments_df.index % 2 == 0, 'distance_meters']  = int(swim_session['pool_length'].rstrip('m'))
+        fit_segments = data_source.get(RawFileTypeEnum.FIT.value)
+        json_segments = data_source.get(RawFileTypeEnum.JSON.value)
+        _convert_to_list = lambda x: x if isinstance(x, Iterable) and not isinstance(x, (str, bytes)) else [x]
+        if fit_segments and json_segments:
+            fit_df = pd.DataFrame(fit_segments)
+            json_df = pd.DataFrame(json_segments)
+            fit_df = fit_df.replace({np.nan: None, pd.NaT: None})
+            json_df = json_df.replace({np.nan: None, pd.NaT: None})
 
-            return segments_df.to_dict(orient='records')
+            fit_df_pool_length = fit_df[fit_df['window_type']==RawSegmentWindowTypeEnum.POOL_LENGTH.value]
+            json_df_pool_length = json_df[json_df['window_type']==RawSegmentWindowTypeEnum.POOL_LENGTH.value]
+            json_df_lap = json_df[
+                    json_df['window_type']==RawSegmentWindowTypeEnum.LAP.value
+                ].sort_values(by="start_time").reset_index(drop=True)
+            json_df_lap[['file_id', 'source_type']] = json_df_lap[
+                    ['file_id', 'source_type']
+                ].apply({'file_id': _convert_to_list, 'source_type': _convert_to_list})
+            # 提取基本数据，并对基本数据源按开始日期做排序
+            fit_df_pool_length_base = fit_df_pool_length[
+                    fit_df_pool_length["segment_type"]==SegmentTypeEnum.BASIC.value
+                ].sort_values(by="start_time").reset_index(drop=True)
+            json_df_pool_length_base = json_df_pool_length[
+                    json_df_pool_length["segment_type"]==SegmentTypeEnum.BASIC.value
+                ].sort_values(by="start_time").reset_index(drop=True)
+            json_fields = [
+                'distance_meters', 'duration_seconds', 'avg_pace_seconds_per_100m', 
+                'avg_swolf', 'avg_heart_rate', 'max_heart_rate', 'min_heart_rate', 
+                'stroke_rate', 'stroke_count', 'water_temperature_c', 'calories_burned'
+            ]
+            fit_df_pool_length_base[json_fields] = None
+            pool_length_combine_df = fit_df_pool_length_base.combine_first(json_df_pool_length_base)
+            fit_df_pool_length_idle = fit_df_pool_length[
+                    fit_df_pool_length["segment_type"]==SegmentTypeEnum.IDLE.value
+                ]
+            fit_df_pool_length_idle[['file_id', 'source_type']] = fit_df_pool_length_idle[
+                    ['file_id', 'source_type']
+                ].apply({'file_id': _convert_to_list, 'source_type': _convert_to_list})
+            # 合并基本池长单圏数据
+            def get_first_file_id(idx):
+                val = json_df_pool_length_base['file_id'].iloc[idx]
+                if isinstance(val, list):
+                    return int(val[0]) if val else None
+                return int(val) if val is not None else None
+
+            pool_length_combine_df['file_id'] = [
+                _apply_combine_to_list(f, get_first_file_id(i)) 
+                for i, f in enumerate(pool_length_combine_df['file_id'])
+            ]
+            
+            pool_length_combine_df['source_type'] = [
+                _apply_combine_to_list(f, json_df_pool_length_base['source_type'].iloc[i]) 
+                for i, f in enumerate(pool_length_combine_df['source_type'])
+            ]
+            length_segment_df = pd.concat([fit_df_pool_length_idle, pool_length_combine_df]).sort_values(by='start_time').reset_index(drop=True)
+            # 重置排序号
+            length_segment_df['segment_number'] = list(range(1, len(length_segment_df)+1))
+            json_df_lap = json_df_lap.sort_values(by="start_time").reset_index(drop=True)
+            json_df_lap['segment_number'] = list(range(1, len(json_df_lap)+1))
+            #json_df_lap.loc[json_df_lap['segment_number'] % 2 == 0, 'segment_type'] = SegmentTypeEnum.IDLE.value
+            
+            return length_segment_df.to_dict(orient='records') + json_df_lap.to_dict(orient='records')
         else:
-            return []
+            segments = json_segments or fit_segments
+            # 处理需要转换列表值
+            if segments:
+                segment_df = pd.DataFrame(segments)
+                segment_df = segment_df.replace({np.nan: None, pd.NaT: None})
+                segment_df[['file_id', 'source_type']] = segment_df[
+                    ['file_id', 'source_type']
+                ].apply({'file_id': _convert_to_list, 'source_type': _convert_to_list})
+
+                # 排序重置序号
+                segment_df_pool_length = segment_df[
+                    segment_df['window_type']==RawSegmentWindowTypeEnum.POOL_LENGTH.value
+                ].sort_values(by='start_time').reset_index(drop=True)
+                segment_df_lap = segment_df[
+                    segment_df['window_type']==RawSegmentWindowTypeEnum.LAP.value
+                ].sort_values(by='end_time').reset_index(drop=True)
+                segment_df_pool_length['segment_number'] = list(range(1, len(segment_df_pool_length)+1))
+                segment_df_lap['segment_number'] = list(range(1, len(segment_df_lap)+1))
+                # 处理手动圏数中的空闲，不用处理，让修正无划臂数据时，再做处理，因为是它们才使用lap的分段数据
+                #idle_lap_mask = segment_df_lap['segment_number'] % 2 == 0
+                #segment_df_lap.loc[idle_lap_mask, 'segment_type'] = SegmentTypeEnum.IDLE.value
+                
+                segments = segment_df_pool_length.to_dict(orient='records') + segment_df_lap.to_dict(orient='records')
+            
+            return segments
         
-    def _get_swim_plan(self, record_date: str) -> Optional[DimTrainingPlans]:
+    def _fix_anomaly_datas(self, swim_session: Dict[str, Any], 
+                           swim_segments: List[Dict[str, Any]],
+                           swim_events: List[Dict[str, Any]]) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+        """
+        编程修复异常数据。只做简单识别处理，只针对会话和分段数据
+        1. 错误分拆单圏的距离异常处理
+        2. 单圏数对而距离异常处理
+        3. 泳姿误识别处理
+        4. 无划臂处理
+        """
+        fix_anomaly_map = {
+            RawParseAnomalyFlags.NO_STROKE.value: _fix_anomaly_no_stroke,
+            RawParseAnomalyFlags.ERROR_DISTANCE.value: _fix_anomaly_error_distance,
+            RawParseAnomalyFlags.SPLIT_MERGE.value: _fix_anomaly_split_merge,
+            RawParseAnomalyFlags.MISS_ACTIVE_LENGTH.value: _fix_anomaly_miss_active_length,
+            RawParseAnomalyFlags.POOL_LENGTH_WRONG.value: _fix_anomaly_pool_length_wrong,
+            RawParseAnomalyFlags.STROKE_MISMATCH.value: _fix_anomaly_stroke_mismatch,
+            RawParseAnomalyFlags.REST_TIME_ERROR.value: _fix_anomaly_rest_time_wrong,
+        }
+        session_data = swim_session.copy()
+        segment_data = swim_segments.copy()
+        anomaly_flags = swim_session.get('anomaly_flags')
+        if anomaly_flags:
+            for flag in anomaly_flags:
+                fix_func = fix_anomaly_map.get(flag)
+                if not fix_func:
+                    continue
+                else:
+                    session_data, segment_data=fix_func(session_data, segment_data, swim_events, flag)
+
+        return session_data, segment_data
+        
+    def _get_swim_plan(self, record_date: str) -> Optional[str]:
         """获取训练日期对应的训练计划。
 
         Returns:
-            匹配的训练计划，或 None（无计划 / 查询异常）。
+            匹配的训练计划名称，或 None（无计划 / 查询异常）。
         """
         try:
             _dt = pd.to_datetime(record_date).date()
+            plan = None
             with self._config.db_manager.read_session() as session:
                 plan = session.query(DimTrainingPlans).filter(
                     DimTrainingPlans.start_date <= _dt,
                     DimTrainingPlans.end_date >= _dt,
+                ).order_by(
+                    DimTrainingPlans.start_date.desc()
                 ).first()
-                if plan is not None:
-                    session.expunge(plan)
-                return plan
+                return plan.training_plan_name if plan else None
         except Exception:
             logger.warning(
                 "[%s] Failed to query training plan for date=%s",
@@ -442,7 +597,7 @@ class FileParseService:
             )
             return None
 
-    def _apply_agent_correction(self, merged_data: Dict[str, MergedParseResult]) -> Dict[str, MergedParseResult]:
+    def _apply_agent_correction(self, merged_data: MergedParseResult) -> MergedParseResult:
         """
         Use AI agent to correct or supplement data if configured.
         """
@@ -455,121 +610,365 @@ class FileParseService:
 
     def _save_merged_data(
         self,
-        merged_data: Dict[str, MergedParseResult],
-        failed_ids: set[int] | None = None,
+        merged_data: MergedParseResult
     ) -> None:
         """将合并后的解析数据写入 raw_data 暂存表，并更新文件元数据状态。
 
-        Args:
-            merged_data: 按日期分组的合并结果。
-            failed_ids: 解析失败的文件 ID 集合（已在 parse_pending_files 中标记为 ERROR）。
+        处理逻辑：
+        1. 若 session 已存在且 confirm_status!=PENDING → 跳过数据写入，仅标记文件为 PARSED
+        2. 若 session 已存在且 confirm_status==PENDING → 按解析合并规则合并后再更新
+        3. 若 session 不存在 → 直接写入
+        4. HR zone：保持首次上传
+        5. Event：仅当新数据含 JSON 时才写入（FIT 无 event）
+        6. Sample：保持首次上传
+        7. Segment：读取 DB 已有数据，用 _merge_swim_segments 逻辑合并后 upsert
         """
         if not merged_data:
             logger.info("No merged data to save")
             return
 
-        failed_ids = failed_ids or set()
-        sessions = []
-        segments = []
-        heart_rate_zones = []
-        samples = []
-        events = []
-        file_ids: set[int] = set()
-
-        for _record_date, data in merged_data.items():
-            sessions.append(data.swim_session)
-            segments.extend(data.swim_segments)
-            heart_rate_zones.extend(data.swim_heart_rate_zones)
-            samples.extend(data.swim_samples)
-            events.extend(data.swim_events or [])
-            file_ids |= data.file_id
-
-        # ── 规范化 JSON 列：set → list ─────────────────────────────────────
-        # 单文件源解析的 swim_session 包含原生 set 类型（如 anomaly_flags），
-        # SQLAlchemy JSON 列需要 list/dict 类型才能序列化。
-        _json_columns = {"file_id", "source_type", "anomaly_flags", "training_flag"}
-        for s in sessions:
-            for col in _json_columns:
-                val = s.get(col)
-                if isinstance(val, set):
-                    s[col] = list(val)
-                elif isinstance(val, (tuple, frozenset)):
-                    s[col] = list(val)
-
-        # 排除已标记失败的文件（不应覆盖它们的 ERROR 状态）
-        processed_file_ids = file_ids - failed_ids
-
-        logger.info(
-            "Saving: %d session(s), %d segment(s), %d HR zone(s), %d sample(s), %d event(s)",
-            len(sessions), len(segments), len(heart_rate_zones), len(samples), len(events),
-        )
-
-        chunk_size = 1000
-        models = (RawDataHeartRateZone, RawDataSwimSegment, RawDataSwimSample, RawDataSwimEvent)
+        session_ids = merged_data.session_ids
+        file_ids = merged_data.file_ids
         db_manager = self._config.db_manager
 
-        # 附属表 auto-increment PK 列名，写入前剔除以让 DB 自增
-        _auto_pk_map = {
-            RawDataSwimSegment: "segment_id",
-            RawDataHeartRateZone: "zone_id",
-            RawDataSwimSample: "sample_id",
-            RawDataSwimEvent: "event_id",
-        }
+        ctx = self._load_session_context(session_ids)
+        if not ctx:
+            logger.warning("Failed to load session context for session_ids: %s", session_ids)
+            return
 
-        try:
-            with db_manager.write_session() as db_session:
-                # ── 写入 swim_session ─────────────────────────────────────
-                sessions_stmt = get_upsert_stmt(
-                    db_session, sessions, RawDataSwimSession,
-                    ["session_id"], "do_update",
+        # ── 1. 已确认/跳过 session → 仅标记文件 ────────────────────────────
+        if ctx.skipped_sessions:
+            skipped_file_ids = set()
+            for sid in ctx.skipped_sessions:
+                skipped_file_ids.update(file_ids.get(sid))
+            try:
+                logger.info(
+                    "Skipping sessions, marked %d file(s) as PARSED",
+                    len(skipped_file_ids),
                 )
-                _res = db_session.execute(sessions_stmt)
-                logger.info("Swim sessions upserted: %d row(s)", _res.rowcount)
+                with db_manager.write_session() as db_session:
+                    self._update_file_parse_status(db_session, skipped_file_ids, ParseStatusEnum.PARSED.value)
+            except Exception:
+                logger.exception(
+                    "[%s] Failed to update parse status for skipped file_ids: %s",
+                    generate_error_id(), list(skipped_file_ids),
+                )
 
-                if _res.rowcount > 0:
-                    # ── 批量写入附属表 ─────────────────────────────────
-                    for model, _data in zip(models, (heart_rate_zones, segments, samples, events)):
-                        if not _data:
-                            continue
-                        # 剔除 auto-increment PK，避免 parser 带入 None 值
-                        auto_pk = _auto_pk_map.get(model)
-                        if auto_pk:
-                            for row in _data:
-                                row.pop(auto_pk, None)
-                        for i in range(0, len(_data), chunk_size):
-                            chunk = _data[i : i + chunk_size]
-                            insert_stmt = get_upsert_stmt(db_session, chunk, model)
-                            db_session.execute(insert_stmt)
-                        logger.debug(
-                            "Upserted %d row(s) to %s",
-                            len(_data),
-                            model.__tablename__,
-                        )
+        # ── 2. 直接写入 session ───────────────────────────────────────
+        if ctx.not_exist_sessions:
+            logger.info(
+                "Saving sessions: %d new session(s) to insert",
+                len(ctx.not_exist_sessions)
+            )
+            data_to_insert = {
+                'swim_sessions': [],
+                'swim_hr_zones': [],
+                'swim_segments': [],
+                'swim_samples': [],
+                'swim_events': []
+            }
+            insert_file_ids = set()
+            for sid in ctx.not_exist_sessions:
+                data_to_insert['swim_sessions'].append(merged_data.swim_sessions.get(sid))
+                data_to_insert["swim_hr_zones"] += merged_data.swim_heart_rate_zones.get(sid)
+                data_to_insert['swim_segments'] += merged_data.swim_segments.get(sid)
+                data_to_insert['swim_samples'] += merged_data.swim_samples.get(sid)
+                data_to_insert['swim_events'] += merged_data.swim_events.get(sid)
+                insert_file_ids.update(file_ids.get(sid))
 
-                # ── 更新文件元数据为 PARSED ───────────────────────────
-                if processed_file_ids:
-                    db_session.execute(
-                        update(RawDataFileMetadata)
-                        .where(RawDataFileMetadata.file_id.in_(processed_file_ids))
-                        .values(parse_status=ParseStatusEnum.PARSED.value)
-                    )
-                    logger.info(
-                        "Marked %d file(s) as PARSED", len(processed_file_ids),
-                    )
+            try:
+                with db_manager.write_session() as db_session:
+                    self._insert_swim_data(db_session, data_to_insert)
+                    self._update_file_parse_status(db_session, insert_file_ids, ParseStatusEnum.PARSED.value)
+            except Exception:
+                logger.exception(
+                    "[%s] Failed to insert new sessions or update file status for session_ids: %s",
+                    generate_error_id(), list(ctx.not_exist_sessions),
+                )
 
+        # ── 3. 更新写入 session ────────────────────────────────────────────────
+        if ctx.existing_sessions:
+            logger.info(
+                "Updating sessions: %d existing session(s) to update",
+                len(ctx.existing_sessions)
+            )
+            data_to_update = {
+                'swim_sessions': [],
+                'swim_segments': [],
+            }
+            data_to_insert = {
+                'swim_segments': [],
+                'swim_events': []
+            }
+            del_segment_ids = []
+            existing_file_ids = set()
+            try:
+                with db_manager.write_session() as db_session:
+                    for sid, existing in ctx.existing_sessions.items():
+                        new_session = merged_data.swim_sessions.get(sid)
+                        new_source_type = new_session.get('source_type')
+                        merged_swim_session = self._merge_existing_session(new_session, existing)
+                        existing_source_type = existing.get('source_type')
+                        if merged_swim_session:
+                            new_segments = merged_data.swim_segments.get(sid)
+                            new_events = merged_data.swim_events.get(sid)
+                            if RawFileTypeEnum.JSON.value not in existing_source_type:
+                                # FIT 无 event，所以做events写入
+                                data_to_insert['swim_events'] += new_events
+                            else:
+                                new_events = self._load_existing_event(db_session, sid)
+                            existing_segments = self._load_existing_segment(db_session, sid)
+                            if len(new_source_type) == 1:
+                                # 先去做分段合并
+                                merged_existing = [{k: v for k,v in es.items() if k not in ('segment_id', 'created_at')}
+                                                    for es in existing_segments]
+                                new_segments = self._merge_swim_segments({existing_source_type[0]: merged_existing,
+                                                            new_source_type[0]: new_segments})
+                            merged_swim_session, merged_segments = self._fix_anomaly_datas(merged_swim_session,
+                                                                                           new_segments,
+                                                                                           new_events)
+                            insert_segs, update_segs, del_ids = self._split_segments_with_existing(existing_segments,
+                                                                                        merged_segments)
+                            data_to_update['swim_sessions'].append(merged_swim_session)
+                            data_to_update['swim_segments'] += update_segs
+                            data_to_insert['swim_segments'] += insert_segs
+                            del_segment_ids += del_ids
+                        existing_file_ids.update(file_ids.get(sid))
+
+                    self._update_swim_data(db_session, data_to_update)
+                    self._del_swim_segment_data(db_session, del_segment_ids)
+                    self._insert_swim_data(db_session, data_to_insert)
+                    self._update_file_parse_status(db_session, existing_file_ids, ParseStatusEnum.PARSED.value)
+            except Exception:
+                logger.exception(
+                    "[%s] Failed to update sessions for session_ids: %s",
+                    generate_error_id(), list(ctx.existing_sessions.keys()),
+                )
+
+    # ── 批量加载上下文 ────────────────────────────────────────────────────────
+    @dataclass
+    class _SessionContext:
+        """批量查询返回的上下文数据，供后续合并处理使用。"""
+        existing_sessions: Dict[str, dict]   # 存在但未确认的 session 数据，格式：{id:session,...}
+        skipped_sessions: set[str]  # 不用处理/或者已确认的 session 数据，格式：set(session_ids)
+        not_exist_sessions: set[str]  # 不存在的 session 数据，格式：set(session_ids)
+
+    def _load_session_context(self, session_ids: set[str]) -> _SessionContext | None:
+        """一次批量查询加载所有 session 已有数据，供 _save_merged_data 使用。"""
+        sids = list(session_ids)
+        if not sids:
+            return None
+
+        db_manager = self._config.db_manager
+        existing_sessions = {}
+        skipped_sessions = set()
+        not_exist_sessions = set()
+        with db_manager.read_session() as db_session:
+            for i in range(0, len(sids), self._IN_QUERY_MAX_):
+                batch_sids = sids[i : i + self._IN_QUERY_MAX_]
+                # ── sessions ──
+                _query_result = db_session.execute(
+                    select(RawDataSwimSession).where(RawDataSwimSession.session_id.in_(batch_sids))
+                ).scalars()
+                for r in _query_result:
+                    if r.confirm_status == ConfirmStatusEnum.PENDING:
+                        if len(r.file_id) > 1:
+                            skipped_sessions.add(r.session_id)
+                        else:
+                            existing_sessions[r.session_id] = r.to_dict(time_format=None)
+                    else:
+                        skipped_sessions.add(r.session_id)
+        not_exist_sessions = set(session_ids) -  skipped_sessions - set(existing_sessions.keys())
+
+        return self._SessionContext(
+            existing_sessions=existing_sessions,
+            skipped_sessions=skipped_sessions,
+            not_exist_sessions=not_exist_sessions
+        )
+    
+    def _update_file_parse_status(self, db_session: Session, file_ids: set[int], new_status: str) -> None:
+        """批量更新文件的解析状态（如标记为 PARSED）。"""
+        try:
+            file_ids = list(set(file_ids))  # 确保是 set 类型，方便后续操作
+            for chunk in range(0, len(file_ids), self._IN_QUERY_MAX_):
+                stmt = (
+                    update(RawDataFileMetadata)
+                    .where(RawDataFileMetadata.file_id.in_(file_ids[chunk:chunk + self._IN_QUERY_MAX_]))
+                    .values(parse_status=new_status)
+                )
+                db_session.execute(stmt)
+            logger.info("Updated parse_status to %s for %d file(s)", new_status, len(file_ids))
         except Exception:
             logger.exception(
-                "[%s] Failed to save merged data to database",
-                generate_error_id(),
+                "[%s] Failed to update parse status for file_ids: %s",
+                generate_error_id(), list(file_ids),
             )
-            # 回滚由 write_session 上下文管理器自动处理
-            raise
+
+    def _load_existing_segment(self, db_session: Session, session_id: str) -> list[dict]:
+        """加载已有的分段数据，供合并使用。"""
+        segments = []
+        _query_result = db_session.execute(
+                select(RawDataSwimSegment).where(RawDataSwimSegment.session_id == session_id)
+            ).scalars()
+        for r in _query_result:
+            segments.append(r.to_dict(time_format=None))
+        return segments
+    
+    def _load_existing_event(self, db_session: Session, session_id: str) -> list[dict]:
+        """加载已有的事件数据，供数据修正使用。"""
+        events = []
+        _query_result = db_session.execute(
+                select(RawDataSwimEvent).where(RawDataSwimEvent.session_id == session_id)
+            ).scalars()
+        for r in _query_result:
+            events.append(r.to_dict(time_format=None))
+        return events
+    
+    # ── 数据表写入工具 ────────────────────────────────────────────────────────
+    def _insert_swim_data(self, db_session: Session,
+                          data_to_insert: Dict[str, List[dict]]) -> None:
+        """批量写入 游泳数据（session、hr_zone、segment、sample、event）。"""
+        table_model_map = {
+            'swim_sessions': RawDataSwimSession,
+            'swim_hr_zones': RawDataHeartRateZone,
+            'swim_segments': RawDataSwimSegment,
+            'swim_samples': RawDataSwimSample,
+            'swim_events': RawDataSwimEvent
+        }
+        chunk_size = 1000  # 可根据实际情况调整批量大小
+        for data_type, rows in data_to_insert.items():
+            model_cls = table_model_map.get(data_type)
+            if not model_cls:
+                logger.warning("Unknown data type for insert: %s", data_type)
+                continue
+            for i in range(0, len(rows), chunk_size):
+                chunk = rows[i : i + chunk_size]
+                stmt = get_upsert_stmt(db_session, chunk, model_cls)
+                db_session.execute(stmt)
+
+    def _update_swim_data(self,
+        db_session: Session, data_to_update: Dict[str, List[dict]],
+    ) -> None:
+        """批量更新 游泳数据（session、hr_zone、segment、sample、event）。"""
+        table_model_map = {
+            'swim_sessions': {'table': RawDataSwimSession, 'conflict_columns': ['session_id']},
+            'swim_hr_zones': {'table': RawDataHeartRateZone, 'conflict_columns': ['zone_id']},
+            'swim_segments': {'table': RawDataSwimSegment, 'conflict_columns': ['segment_id']},
+            'swim_samples': {'table': RawDataSwimSample, 'conflict_columns': ['sample_id']},
+            'swim_events': {'table': RawDataSwimEvent, 'conflict_columns': ['event_id']}
+        }
+        chunk_size = 1000  # 可根据实际情况调整批量大小
+        for data_type, rows in data_to_update.items():
+            model_cls = table_model_map.get(data_type)
+            if not model_cls:
+                logger.warning("Unknown data type for upsert: %s", data_type)
+                continue
+            table = model_cls.get('table')
+            conflict_columns = model_cls.get('conflict_columns')
+            for i in range(0, len(rows), chunk_size):
+                chunk = rows[i : i + chunk_size]
+                stmt = get_upsert_stmt(
+                    db_session, chunk, table,
+                    conflict_columns, "do_update",
+                )
+                db_session.execute(stmt)
+
+    def _del_swim_segment_data(self, db_session: Session, segment_ids: List[int]) -> None:
+        """删除游泳分段数据"""
+        for i in range(0, len(segment_ids), self._IN_QUERY_MAX_):
+            stmt = delete(RawDataSwimSegment).where(
+                    RawDataSwimSegment.segment_id.in_(segment_ids[i : i + self._IN_QUERY_MAX_])
+                )
+            db_session.execute(stmt)
+
+    # ── 拆分不同操作的segments ──────────────────────────
+    def _split_segments_with_existing(
+        self,
+        existing_segments: list[dict],
+        new_segments: list[dict]
+    ) -> Tuple[list[dict], list[dict], list[int]]:
+        """
+        将已有 DB segments 与新合并后的 segments 做拆分工作，用于不同的数据操作
+
+        返回：
+        - 写入的 segments
+        - 更新的 segments
+        - 删除的 segment ids列表
+        """
+        if not existing_segments:
+            return new_segments, [], []
+            
+        len_new = len(new_segments)
+        len_existing = len(existing_segments)
+        len_diff = len_new - len_existing
+        updated_segments = []
+        insert_segments = []
+        del_segment_ids = []
+        if len_diff > 0:
+            # 新数据源长度比已有数据源长，则需要拆分写入和更新数据
+            insert_segments = new_segments[-len_diff:]
+            updated_segments = new_segments[:-len_diff]
+            for i, row in enumerate(existing_segments):
+                updated_segments[i]['segment_id'] = row['segment_id']
+        elif len_diff < 0:
+            # 新数据源长度比已有数据源短，则需要删除旧数据
+            updated_segments = new_segments
+            for i, row in enumerate(existing_segments[:len_diff]):
+                updated_segments[i]['segment_id'] = row['segment_id']
+            del_segment_ids = [row['segment_id'] for row in existing_segments[len_diff:]]
+        else:
+            updated_segments = new_segments
+            for i, row in enumerate(existing_segments):
+                updated_segments[i]['segment_id'] = row['segment_id']
+
+        return insert_segments, updated_segments, del_segment_ids
+
+    # ── 与已有 DB 数据的合并 ──────────────────────────────────────────────────
+    def _merge_existing_session(self, new_session: dict, existing: dict) -> dict | None:
+        """将新的解析结果合并到已有的 DB session 中，遵循解析数据合并规则。
+
+        规则：
+        - file_id / source_type / anomaly_flags → 取并集
+        - FIT 优先级字段（距离/心率/泳姿等）→ 若新数据源中有 FIT 且已有数据未含 FIT，则用新值
+        - JSON 优先级字段（时间/池长/划水等）→ 若新数据源中有 JSON 且已有数据未含 JSON，则用新值
+        """
+        new_sources = new_session.get("source_type")
+        existing_sources = existing.get("source_type")
+        if len(existing_sources) > 1:
+            logger.warning(f"已存在游泳会话数据已是由多个数据源组成：{existing_sources}，不需要更新！")
+            return None
+        
+        if len(new_sources) >1 :
+            new_session["updated_at"] = pd.Timestamp.now()
+            logger.warning(f"新游泳会话数据已是由多个数据源组成：{new_sources}，直接使用新数会话数据替代，无需再合并！")
+            return new_session
+
+        existing_source_type = existing_sources[0]
+        new_source_type = new_sources[0]
+        data_source = {
+            existing_source_type: existing,
+            new_source_type: new_session,
+        }
+        merged = self._merge_swim_session(data_source)
+        merged["updated_at"] = pd.Timestamp.now()
+
+        logger.debug(
+            "Merged session %s: existing_sources=%s, new_sources=%s",
+            existing.get("session_id"), existing_sources, new_sources,
+        )
+        return merged
 
 
 # ----------------
 # Helper functions
 # ----------------
 def _extract(data_source: dict, field: str, key: str):
+    no_key_map = {
+        RawFileTypeEnum.FIT.value: RawFileTypeEnum.JSON.value,
+        RawFileTypeEnum.JSON.value: RawFileTypeEnum.FIT.value
+    }
+    if key not in data_source:
+        key = no_key_map.get(key)
     return data_source.get(key, {}).get(field)
 
 def _merge(data_source: dict, field: str):
@@ -581,19 +980,39 @@ def _merge(data_source: dict, field: str):
                 result |= set(v)
             else:
                 result |= {v}
-    return list(result)
+    return list(result) if result else None
 
-def _merge_training_flag(data_source: dict, field: str):
-    # mapping = {key: , ...}
-    mapping = {
-        'fit': {'热身活动','放松活动','无划臂练习','单臂分解练习'},
-        'json': {'持续游', '间歇练习'}
-    }
-    for k, flags in mapping.items():
-        val = data_source.get(k, {}).get(field)
-        if val in flags:
-            return val
-    return None
+def _apply_combine_to_list(x, y) -> list:
+    s_x = set(x) if isinstance(x, Iterable) and not isinstance(y, (str, bytes)) else {x}
+    s_y = set(y) if isinstance(y, Iterable) and not isinstance(y, (str, bytes)) else {y}
+    return list(s_x | s_y)
+
+def _merge_training_flag(data_source: dict, field: str) -> str | None:
+    fit_flag = data_source.get(RawFileTypeEnum.FIT.value, {}).get(field)
+    json_flag = data_source.get(RawFileTypeEnum.JSON.value, {}).get(field)
+    
+    return json_flag or fit_flag
+
+def _merge_anomaly_fixed_status(data_source: dict, field: str):
+    fit_status = data_source.get(RawFileTypeEnum.FIT.value, {}).get(field)
+    json_status = data_source.get(RawFileTypeEnum.JSON.value, {}).get(field)
+    if fit_status and json_status:
+        fit_flags = set(fit_status.keys())
+        json_flags = set(json_status.keys())
+        same_flags = fit_flags & json_flags
+        just_fit_flags = fit_flags - same_flags
+        just_json_flags = json_flags - same_flags
+        merged_status = {}
+        for flag in same_flags:
+            merged_status[flag] = {s: (fit_status[flag][s] or json_status[flag][s]) for s in fit_status[flag]}
+        for flag in just_fit_flags:
+            merged_status[flag] = fit_status[flag]
+        for flag in just_json_flags:
+            merged_status[flag] = json_status[flag]
+        
+        return merged_status or None
+    else:
+        return fit_status or json_status or None
 
 def _call_extractor(data_source: dict, field: str, 
                     extractor: Tuple[Callable[[Any], Any],Any] | Callable[[Any], Any]
@@ -624,3 +1043,408 @@ def _call_extractor(data_source: dict, field: str,
         else:
             value = _func(data_source, field)
         return value
+
+def _fix_anomaly_no_stroke(swim_session: dict, swim_segment: list[dict], 
+                           swim_events: list[dict],
+                           anomaly_flag: str) -> tuple[dict, list[dict]]:
+    """
+    处理无划臂或者是单臂分解非完整划水技术指标(划距，划数，划频，SWOLF等)
+    另外，还要重新计算移动和休息时间，而移动时间来自lap类型分段的奇数段，而分段也要重新把偶数段标志“空间”
+    """
+    session_data = swim_session.copy()
+    training_flag = swim_session.get("training_flag")
+    fixed_status = swim_session.get("anomaly_fixed_status", {}).get(anomaly_flag)
+    if not fixed_status:
+        return session_data, swim_segment
+    segment_df = pd.DataFrame(swim_segment)
+    segment_df = segment_df.replace({np.nan: None, pd.NaT: None})
+
+    if training_flag in (RawParseTrainingFlags.NO_STROKE.value,
+                            RawParseTrainingFlags.SINGLE_STROKE.value):
+        # 会话数据修复: 划距，划数，划频，SWOLF，配速，移动时间和休息时间
+        # 段数据修复: 划数，划频，SWOLF，配速，泳姿，距离
+        has_fixed_session = fixed_status.get('session')
+        has_fixed_segment = fixed_status.get('segment')
+        if not has_fixed_session:
+            lap_mask = segment_df['window_type']==RawSegmentWindowTypeEnum.LAP.value
+            active_lap_mask = lap_mask & (segment_df['segment_number'] % 2 == 1)
+            moving_time = round(float(segment_df.loc[active_lap_mask,'duration_seconds'].sum()),
+                                2)
+            session_data['moving_time'] = moving_time
+            session_data['rest_time'] = round(swim_session['duration_seconds'] - moving_time,2)
+            for k in ("avg_swolf", "stroke_count", "stroke_distance_cm", "stroke_rate"):
+                session_data[k] = 0
+            if not swim_session['distance_meters']:
+                session_data['avg_pace_seconds_per_100m'] = 0
+            else:
+                session_data['avg_pace_seconds_per_100m'] = get_avg_pace_per_100m(moving_time, swim_session['distance_meters'])
+            session_data['anomaly_fixed_status'][anomaly_flag]['session'] = True
+    
+        if not has_fixed_segment:
+            lap_mask = segment_df['window_type']==RawSegmentWindowTypeEnum.LAP.value
+            active_lap_mask = lap_mask & (segment_df['segment_number'] % 2 == 1)
+            idle_lap_mask = lap_mask & (segment_df['segment_number'] % 2 == 0)
+            segment_df.loc[lap_mask,
+                ['distance_meters',"avg_swolf", "stroke_count", "stroke_rate"]] = 0
+            segment_df.loc[lap_mask, 'avg_pace_seconds_per_100m'] = 0.0
+            segment_df.loc[lap_mask, 'swim_style'] = None
+            segment_df.loc[idle_lap_mask, 'segment_type'] = SegmentTypeEnum.IDLE.value
+            if swim_session['distance_meters']:
+                lengths = len(segment_df[active_lap_mask])
+                segment_distance = int(swim_session['distance_meters'] / lengths)
+                segment_df.loc[active_lap_mask, 'distance_meters'] = segment_distance
+                segment_df.loc[active_lap_mask, 'swim_style'] = swim_session['swim_style']
+                segment_df_duration = segment_df.loc[active_lap_mask, 'duration_seconds']
+                segment_df.loc[active_lap_mask, 'avg_pace_seconds_per_100m'] = segment_df_duration / (segment_distance / 100)
+                idle_lens = len(segment_df[idle_lap_mask])
+                # 当空闲分段数idle_lens == lengths时，需要对最后一个空闲分段的时长做处理：使用休息时间 - 前（idle_lens-1）个空闲的时长之和
+                if idle_lens > 0 and idle_lens == lengths:
+                    # Get durations of all idle segments except the last one
+                    previous_idle_durations = segment_df.loc[idle_lap_mask, 'duration_seconds'].iloc[:-1]
+                    sum_previous_idle = previous_idle_durations.sum()
+                    
+                    # Calculate the remaining duration for the last idle segment
+                    last_idle_duration = round(session_data['rest_time'] - sum_previous_idle, 2)
+                    
+                    # Ensure the duration is not negative due to data discrepancies
+                    if last_idle_duration < 0:
+                        last_idle_duration = 0.0
+
+                    # Update the last idle segment's duration in the DataFrame
+                    # Get the index of the last idle segment
+                    last_idle_index = segment_df.loc[idle_lap_mask].index[-1]
+                    segment_df.at[last_idle_index, 'duration_seconds'] = last_idle_duration
+
+            session_data['anomaly_fixed_status'][anomaly_flag]['segment'] = True
+    
+    return session_data, segment_df.to_dict(orient='records')
+
+def _fix_anomaly_error_distance(swim_session: dict, swim_segment: list[dict], 
+                                swim_events: list[dict], anomaly_flag: str) -> tuple[dict, list[dict]]:
+    """
+    处理距离错误但圈数对的异常情况：整体的划距和配速
+    """
+    session_data = swim_session.copy()
+    fixed_status = swim_session.get("anomaly_fixed_status", {}).get(anomaly_flag)
+    has_fixed_session = fixed_status.get('session')
+    if not has_fixed_session:
+        session_data['avg_pace_seconds_per_100m'] = get_avg_pace_per_100m(
+            session_data['moving_time'], session_data['distance_meters'])
+        session_data['stroke_distance_cm'] = get_avg_stroke_distance_cm(
+            session_data['distance_meters'], session_data['stroke_count'])
+        session_data['anomaly_fixed_status'][anomaly_flag]['session'] = True
+
+    return session_data, swim_segment
+
+def _fix_anomaly_split_merge(swim_session: dict, swim_segment: list[dict], 
+                             swim_events: list[dict],anomaly_flag: str) -> tuple[dict, list[dict]]:
+    """
+    程序处理误拆圈导致距离错误，这里只处理会话的数据：整体的划距、SWOLF和配速
+    而分段数据处理的逻辑比较复杂和多变，或者由智能体或者手动处理
+    """
+    session_data = swim_session.copy()
+    fixed_status = swim_session.get("anomaly_fixed_status", {}).get(anomaly_flag)
+    has_fixed_session = fixed_status.get('session')
+    if not has_fixed_session:
+        pool_length = int(swim_session['pool_length'].rstrip('m'))
+        pool_length_nums = int(session_data['distance_meters'] / pool_length)
+        session_data['avg_swolf'] = round((session_data['stroke_count'] + session_data['moving_time'])/pool_length_nums)
+        session_data['avg_pace_seconds_per_100m'] = get_avg_pace_per_100m(
+            session_data['moving_time'], session_data['distance_meters'])
+        session_data['stroke_distance_cm'] = get_avg_stroke_distance_cm(
+            session_data['distance_meters'], session_data['stroke_count'])
+        session_data['anomaly_fixed_status'][anomaly_flag]['session'] = True
+
+    return session_data, swim_segment
+
+def _fix_anomaly_miss_active_length(swim_session: dict, swim_segment: list[dict], 
+                                    swim_events: list[dict],anomaly_flag: str) -> tuple[dict, list[dict]]:
+    """
+    处理丢失某个池长单圈的异常情况，这个情况主要是FIT 文件丢失了某个池长单圈的记录，正常做合并后就会自动处理了，这里不会做任何修改，这是检查，修改状态
+    """
+    session_data = swim_session.copy()
+    fixed_status = swim_session.get("anomaly_fixed_status", {}).get(anomaly_flag)
+    has_fixed_segment = fixed_status.get('segment')
+    if not has_fixed_segment:
+        pool_length = int(swim_session['pool_length'].rstrip('m'))
+        pool_length_nums = int(session_data['distance_meters'] / pool_length)
+        segment_df = pd.DataFrame(swim_segment)
+        segment_length_nums = len(segment_df[segment_df['segment_type']==SegmentTypeEnum.BASIC.value])
+        session_data['anomaly_fixed_status'][anomaly_flag]['segment'] = (pool_length_nums == segment_length_nums)
+
+    return session_data, swim_segment
+
+def _fix_anomaly_pool_length_wrong(swim_session: dict, swim_segment: list[dict], 
+                                   swim_events: list[dict],anomaly_flag: str) -> tuple[dict, list[dict]]:
+    """
+    处理池长错误，这里只处理会话的数据：整体和单圈的距离，从而引致配速和划距错误
+    这个错误识别只有在FIT文件中才可识别，因为FIT才会保存在APP更正的距离。而解析结果合并是处理FIT的距离，所以合并后距离已是修正了。
+    这里才做多一次判断，真是池长错误（修正距离/错误池长的数量是要大于或者小于基本类型的分段数量，最大是2倍，也可能是分段被多拆分的错误）
+    """
+    session_data = swim_session.copy()
+    pool_length = int(swim_session['pool_length'].rstrip('m'))
+    fixed_pool_length = {
+        25: 50,
+        50: 25,
+    }
+    length_map = {  
+        25: PoolLengthEnum.POOL_25M.value,
+        50: PoolLengthEnum.POOL_50M.value,
+    }
+    pool_length_nums = int(session_data['distance_meters'] / pool_length)
+    segment_df = pd.DataFrame(swim_segment)
+    segment_df = segment_df.replace({np.nan: None, pd.NaT: None})
+    basic_mask = segment_df['segment_type']==SegmentTypeEnum.BASIC.value
+    base_segment_df = segment_df[basic_mask]
+    segment_length_nums = len(base_segment_df)
+    if pool_length_nums != segment_length_nums:
+        diff_nums_rate = pool_length_nums / segment_length_nums  # 数量比（0.5 or 2.0，用于判断是否还存在错误分圏的情况
+        new_anomaly_flag = None
+        if diff_nums_rate != 2.0 and diff_nums_rate != 0.5:
+            new_anomaly_flag = RawParseAnomalyFlags.SPLIT_MERGE.value
+            session_data['anomaly_flags'] = _merge({1: {'flags': session_data['anomaly_flags']}, 2: {'flags': new_anomaly_flag}}, 'flags')
+            session_data['anomaly_fixed_status'] = _merge_anomaly_fixed_status({
+                RawFileTypeEnum.FIT.value: {'anomaly_fixed_status': session_data['anomaly_fixed_status']},
+                RawFileTypeEnum.JSON.value: {'anomaly_fixed_status': {
+                    new_anomaly_flag: {
+                        'session': False,
+                        'segment': False
+                    }
+                }},
+            }, 'anomaly_fixed_status')
+
+        fixed_status = swim_session.get("anomaly_fixed_status", {}).get(anomaly_flag)
+        has_fixed_session = fixed_status.get('session')
+        has_fixed_segment = fixed_status.get('segment')
+        fixed_length = fixed_pool_length.get(pool_length, pool_length)
+        if not has_fixed_session:
+            session_data['pool_length'] = length_map.get(fixed_length)
+            session_data['avg_pace_seconds_per_100m'] = get_avg_pace_per_100m(
+                session_data['moving_time'], session_data['distance_meters'])
+            session_data['stroke_distance_cm'] = get_avg_stroke_distance_cm(
+                session_data['distance_meters'], session_data['stroke_count'])
+            if new_anomaly_flag:
+                fixed_length_nums = int(session_data['distance_meters'] / fixed_length)
+                session_data['avg_swolf'] = get_avg_swolf(session_data['stroke_count'], 
+                                                          session_data['moving_time'], 
+                                                          fixed_length_nums)
+                session_data['anomaly_fixed_status'][new_anomaly_flag]['session'] = True
+            session_data['anomaly_fixed_status'][anomaly_flag]['session'] = True
+
+        if not has_fixed_segment:
+            segment_df.loc[basic_mask, 'distance_meters'] = fixed_length
+            segment_df.loc[basic_mask, 'avg_pace_seconds_per_100m'] = base_segment_df['duration_seconds'] / (fixed_length / 100)
+            session_data['anomaly_fixed_status'][anomaly_flag]['segment'] = True
+
+    return session_data, segment_df.to_dict(orient='records')
+    
+def _fix_anomaly_stroke_mismatch(swim_session: dict, swim_segment: list[dict], 
+                                 swim_events: list[dict], anomaly_flag: str) -> tuple[dict, list[dict]]:
+    """
+    处理泳姿识别有误，只会处理分段中基本类型的分段数据，以及非混合类型的泳姿（蝶泳、蛙泳、仰泳和自由泳）
+    而涉及混合泳的情况比较复杂，由大模型或人工处理
+    由于FIT文件有事后人工的备注信息可以识别真实反馈泳姿，所以FIT的泳姿准确性高。
+    而合并时就是取FIT的泳姿信息，所以泳姿识别错误时，在FIT中就已更正会话里的泳姿，这里的泳姿都是对的，可以直接使用会话泳姿替代分段的泳姿
+    """
+    session_data = swim_session.copy()
+    segment_df = pd.DataFrame(swim_segment)
+    segment_df = segment_df.replace({np.nan: None, pd.NaT: None})
+    swim_style = session_data.get('swim_style')
+    if swim_style and swim_style != '混合泳':
+        fixed_status = swim_session.get("anomaly_fixed_status", {}).get(anomaly_flag)
+        has_fixed_segment = fixed_status.get('segment')
+        if not has_fixed_segment:
+            basic_mask = (segment_df['segment_type']==SegmentTypeEnum.BASIC.value) | (segment_df['window_type']==RawSegmentWindowTypeEnum.LAP.value)
+            segment_df.loc[basic_mask, 'swim_style'] = swim_style
+            session_data['anomaly_fixed_status'][anomaly_flag]['segment'] = True
+
+    return session_data, segment_df.to_dict(orient='records')
+
+def _fix_anomaly_rest_time_wrong(swim_session: dict, swim_segment: list[dict],
+                                 swim_event: list[dict],
+                                 anomaly_flag: str) -> tuple[dict, list[dict]]:
+    """
+    处理休息时间错误，休息时间错误主要都是在持续游记录才会出现，需要修正地方包括会话数据和池长单圈数据，包括：
+    - 会话数据：移动时间、休息时间、划频、配速、SWOLF
+    - 池长单圈数据：单圏时长、单圏配速、划频、SWOLF、划水次数和心率。
+    因为休息时间异常，通常会多出一个空闲单圏数据，所以需要把这个多出空闲单圏合并其相邻的基本单圏。
+    FIT文件中可以查看到这个空闲单圏，而JSON文件中的事件可以判断这个空闲归属于哪一个基本单圏。
+    但分段合并涉及多变情况，和处理复杂，这里不做处理，交给大模型或人工处理
+    """
+    session_data = swim_session.copy()
+    segment_df = pd.DataFrame(swim_segment)
+    segment_df = segment_df.replace({np.nan: None, pd.NaT: None})
+    segment_df_pool_length = segment_df[segment_df['window_type']==RawSegmentWindowTypeEnum.POOL_LENGTH.value]
+    # 判断是否出现空闲单圏，取出空闲单圏的duration_seconds > 10秒
+    idle_mask = (segment_df_pool_length['segment_type'] == SegmentTypeEnum.IDLE.value) & (segment_df_pool_length['duration_seconds'] > 10)
+    idle_pool_length_df = segment_df_pool_length[idle_mask]
+    if not idle_pool_length_df.empty:
+        # 空间单圏中需要判断是否有来自首圏，如是，则需要减去6秒，因为开始出发到第一次划臂是有几秒的空闲
+        is_first_pool_length = idle_pool_length_df['segment_number'].iloc[0]==1
+        fixed_status = swim_session.get("anomaly_fixed_status", {}).get(anomaly_flag)
+        has_fixed_session = fixed_status.get('session')
+        if not has_fixed_session:
+            pool_length = int(swim_session['pool_length'].rstrip('m'))
+            pool_length_nums = int(session_data['distance_meters'] / pool_length)
+            not_idle_time = round(float(idle_pool_length_df['duration_seconds'].sum()), 2)
+            if is_first_pool_length:
+                # 如果是首圏，则需要从事件数据中获取需要扣除的正常空闲时间，如果找不到，则直接减去6秒
+                if swim_event:
+                    # 首个event_name=='swimming' and event_type=='turn' and prev_pool_length_style=='other' and total_lengths==0
+                    event_df = pd.DataFrame(swim_event)
+                    first_idle_event_mask = ((event_df['event_name']==RawEventNameEnum.SWIMMING.value) & 
+                                             (event_df['event_type']==RawEventTypeEnum.TURN.value) & 
+                                             (event_df['prev_pool_length_style']=='other') &
+                                             (event_df['total_lengths']==0))
+                    event_df_first_idle = event_df[first_idle_event_mask]
+                    right_first_idle_time = None
+                    if not event_df_first_idle.empty:
+                       right_first_idle_time = float(event_df_first_idle['prev_pool_length_duration_seconds'].iloc[0])
+                    not_idle_time -= right_first_idle_time or 6
+
+            session_data['moving_time'] = round(session_data['moving_time'] + not_idle_time, 2)
+            session_data['rest_time'] = round(session_data['rest_time'] - not_idle_time, 2)
+            session_data['avg_pace_seconds_per_100m'] = get_avg_pace_per_100m(
+                session_data['moving_time'], session_data['distance_meters'])
+            session_data['stroke_rate'] = get_avg_stroke_rate(session_data['stroke_count'], session_data['moving_time'])
+            session_data['avg_swolf'] = get_avg_swolf(session_data['stroke_count'], 
+                                                     session_data['moving_time'], 
+                                                     pool_length_nums)
+            session_data['anomaly_fixed_status'][anomaly_flag]['session'] = True
+
+    return session_data, swim_segment
+
+
+def _extract_swim_training_style_feeling(remark: str) -> tuple[Optional[str], Optional[str], Optional[str]]:
+    """
+    获取泳姿和感觉，根据fit文件备注字段信息(格式：训练内容[[。数据异常情况]。个人感觉])提取，规则：
+    1. 针对remark字段，通过正则把信息分段，分隔字符为："；"或者"。"
+    2. 在第一个分段，也可以识别练习标签：持续、热身、放松、打腿、单臂分解和基础技术训练
+    3. 泳姿信息从第一个分段提取
+    4. 个人感觉从最后一个分段提取，前提是存在2个或以上分段
+   
+
+    Args:
+        remark: 备注字段信息
+
+    Returns:
+        tuple[Optional[str], Optional[str], Optional[str]]: 训练标识、泳姿、个人感觉
+    """
+    training_flag, swim_style, feeling = None, None, None
+    if remark:
+        sections = re.split(r'[；。]', remark.rstrip('；。'))
+        first_section = sections[0]
+        training_flag = _extract_training_flag(first_section)
+        swim_style = _extract_swim_style(first_section)
+        len_sections = len(sections)
+        if len_sections == 2:
+            is_data_anomaly = False
+            for key_word in ["数据异常", "时间异常", "距离异常"]:
+                is_data_anomaly = ( is_data_anomaly or (key_word in sections[1]) )
+            if not is_data_anomaly:
+                feeling = sections[1]
+        elif len_sections > 2:
+            feeling = sections[-1]
+        
+    return training_flag, swim_style, feeling
+
+def _extract_training_flag(remark: str) -> Optional[str]:
+    """
+    获取训练标识
+    """
+    training_flag_map = {
+        "持续游": RawParseTrainingFlags.CONTINUOUS.value,
+        "持续": RawParseTrainingFlags.CONTINUOUS.value,
+        "热身": RawParseTrainingFlags.WARM_UP.value,
+        "放松": RawParseTrainingFlags.COOL_DOWN.value,
+        "打腿": RawParseTrainingFlags.NO_STROKE.value,
+        "单臂分解": RawParseTrainingFlags.NO_STROKE.value,
+        "基础技术训练": RawParseTrainingFlags.NO_STROKE.value,
+        "基础技术练习": RawParseTrainingFlags.NO_STROKE.value,
+        "基础技术": RawParseTrainingFlags.NO_STROKE.value,
+        "基础训练": RawParseTrainingFlags.NO_STROKE.value,
+        "基础练习": RawParseTrainingFlags.NO_STROKE.value,
+        "间歇练习": RawParseTrainingFlags.REPETITION.value,
+        "技术配合游": RawParseTrainingFlags.REPETITION.value,
+    }
+    for key, value in training_flag_map.items():
+        if key in remark:
+            return value
+    return None
+
+def _extract_swim_style(remark: str) -> Optional[str]:
+    """
+    获取泳姿
+    """
+    mixed_styles = {
+        "混合泳": "混合泳",
+        "混合": "混合泳",
+        "组合泳": "混合泳",
+        "组合": "混合泳", 
+    }
+    for word, val in mixed_styles.items():
+        if word in remark:
+            return val
+    
+    single_styles = {
+        "反蛙泳": "反蛙泳",
+        "自由泳": "自由泳",
+        "蛙泳": "蛙泳",
+        "蝶泳": "蝶泳",
+        "背泳": "仰泳",
+        "仰泳": "仰泳",
+        "蝶": "蝶泳",
+        "仰": "仰泳",
+        "蛙": "蛙泳", 
+        "自": "自由泳" 
+    }
+    styles = set()
+    for word, val in single_styles.items():
+        if word in remark:
+            styles.add(val)
+    len_styles = len(styles)
+    if len_styles == 1:
+        return styles.pop()
+    elif len_styles > 1:
+        return "混合泳"
+        
+    return None
+
+def _extract_anomaly_flags(remark: str) -> Optional[set[str]]:
+    """
+    获取异常标识，这里只做休息时间异常和池长设置错误识别，其他异常暂不处理
+    """
+    anomaly_flag_map = {
+        "休息时间异常": RawParseAnomalyFlags.REST_TIME_ERROR.value,
+        "休息时间错误": RawParseAnomalyFlags.REST_TIME_ERROR.value,
+        "池长设置错误": RawParseAnomalyFlags.POOL_LENGTH_WRONG.value,
+        "泳池长度异常": RawParseAnomalyFlags.POOL_LENGTH_WRONG.value,
+    }
+    anomaly_flags = set()
+    if not remark:
+        return None
+    for key, value in anomaly_flag_map.items():
+        if key in remark:
+            anomaly_flags.add(value)
+    
+    return anomaly_flags or None
+
+def _extract_swim_interval_info(text):
+    """
+    从游泳训练字符串中提取：第一个数字（组数）、第二个数字（距离/时间）及可选单位（米/秒）。
+    
+    参数:
+        text (str): 输入字符串，例如 "2×50米单臂分解"
+        
+    返回:
+        tuple: (组数(int), 数值(int), 单位(str or None))
+        若未匹配到合法模式，返回 None
+    """
+    pattern = r'([1-9])\s*[x×]\s*(\d+)([米秒])?'
+    match = re.search(pattern, text)
+    if not match:
+        return None
+    num1 = int(match.group(1))
+    num2 = int(match.group(2))
+    unit = match.group(3)  # 可能是 None、'米' 或 '秒'
+    return (num1, num2, unit)

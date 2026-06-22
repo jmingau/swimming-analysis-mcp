@@ -62,6 +62,31 @@ class RawParseTrainingFlags(str, enum.Enum):
     REPETITION = '间歇练习'
 
 
+class RawSegmentWindowTypeEnum(str, enum.Enum):
+    """Segment window type categories"""
+    POOL_LENGTH = 'PoolLength'
+    LAP = 'Lap'
+    ACTIVITY = 'Activity'
+    AUTOLAP = 'Autolap'
+    INTERVAL = 'Interval'
+
+
+class RawEventNameEnum(str, enum.Enum):
+    """原始文件游泳事件的名称"""
+    SWIMMING = 'swimming'
+    LAP = 'lap'
+    PAUSE = 'pause'
+
+
+class RawEventTypeEnum(str, enum.Enum):
+    """原始文件游泳事件类型"""
+    START = 'start'
+    STROKE = 'stroke'
+    TURN = 'turn'
+    STYLE_CHANGE= 'stylechange'
+    STOP = 'stop'
+
+
 # ============================================
 # Processed Data Schema Enums
 # ============================================

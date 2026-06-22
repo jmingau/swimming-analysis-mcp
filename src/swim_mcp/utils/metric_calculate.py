@@ -192,6 +192,15 @@ def get_trend_with_confidence(
 # ============================================================================
 # 基础计算函数 (单一值输入)
 # ============================================================================
+def get_avg_swolf(total_strokes: int, total_moving_sec: float, pool_length_nums: int) -> Optional[int]:
+    """
+    计算平均SWOLF
+    使用汇总重算法：总划次 / 总泳道长度
+    """
+    if pool_length_nums <= 0:
+        return None
+    return round((total_strokes + total_moving_sec)/pool_length_nums)
+
 
 def get_avg_pace_per_100m(total_moving_sec: float, total_distance_m: int) -> Optional[float]:
     """

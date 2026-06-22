@@ -23,13 +23,14 @@ class SchemaBaseMixin:
         if hasattr(cls, '__tablename__') and cls.__tablename__:
             model_registry.register(cls)
     
-    def to_dict(self, exclude: list[str] = [], include: list[str] = None):
+    def to_dict(self, exclude: list[str] = [], include: list[str] = None, time_format: str = '%Y-%m-%d %H:%M:%S'):
         """
         Convert model to dict, using Python attribute names as keys
         
         Args:
             exclude: 排除的属性名列表
             include: 只包含的属性名列表，如果为None则包含所有
+            time_format: 将datetime转换为字符串的输出格式，None表示不转换
         
         Returns:
             Dict representation of model
@@ -62,7 +63,7 @@ class SchemaBaseMixin:
                 result[attr_name] = attr_value.value
             # 处理datetime类型
             elif isinstance(attr_value, datetime):
-                result[attr_name] = attr_value.isoformat()
+                result[attr_name] = attr_value.strftime(time_format) if time_format else attr_value
             else:
                 result[attr_name] = attr_value
         

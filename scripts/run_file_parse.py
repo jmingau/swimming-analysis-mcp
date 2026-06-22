@@ -22,11 +22,13 @@ from datetime import datetime
 import click
 from dotenv import load_dotenv
 
+load_dotenv()
+
 from swim_mcp.services.file_parse_service import FileParseService, FileParseServiceConfig
 from swim_mcp.db import get_db_manager
 from swim_mcp.utils.logger import setup_logger
+from enums import Environment
 
-load_dotenv()
 logger = setup_logger(__name__)
 
 
@@ -57,7 +59,12 @@ logger = setup_logger(__name__)
     default=False,
     help="启用 AI 智能体辅助纠正解析结果。",
 )
-def main(start, end, cron, raw_file_layer_dir, need_agent):
+@click.option(
+    '--env', 
+    type=click.Choice(Environment, case_sensitive=False),
+    help='Which environment for database'
+)
+def main(start, end, cron, raw_file_layer_dir, need_agent, env):
     """解析 raw_file_layer 中待处理的游泳数据文件（FIT / JSON）。"""
     try:
         # ── 1. 确定日期范围 ──────────────────────────────────────────────
@@ -78,7 +85,7 @@ def main(start, end, cron, raw_file_layer_dir, need_agent):
 
         # ── 2. 初始化数据库 ──────────────────────────────────────────────
         config_path = os.getenv("DB_CONFIG_FILE")
-        environment = os.getenv("DB_ENVIRONMENT")
+        environment = env.value if env else os.getenv("DB_ENVIRONMENT")
         logger.info("DB: config=%s, environment=%s", config_path, environment)
         db_manager = get_db_manager(config_path=config_path, environment=environment)
 

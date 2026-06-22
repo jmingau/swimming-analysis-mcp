@@ -11,7 +11,7 @@ from datetime import datetime, timezone, timedelta
 from zoneinfo import ZoneInfo
 from typing import Any, Dict, List, Optional, Callable, Tuple
 from ..db.enums import (
-    RawFileTypeEnum, PoolLengthEnum, HeartZoneEnum,
+    RawFileTypeEnum, PoolLengthEnum, HeartZoneEnum, RawSegmentWindowTypeEnum,
     RawParseTrainingFlags, RawParseAnomalyFlags, SegmentTypeEnum
 )
 from ..utils.metric_calculate import (
@@ -50,6 +50,8 @@ class DeviceInfo(RawFileSchema):
     device_manufacturer: str = None
     device_product: str = None
     device_product_name: str = None
+    autolap_setting: dict = None
+    zapps_info: list = None
 
 
 @dataclass
@@ -89,7 +91,16 @@ class RawFileInvalidError(ValueError):
 
 class RawFileParser:
     """原始数据文件解析器"""
-    ANORMAL_SWIM_STYLE = "unknown"
+    # 异常标签需要修复记录那块：session or segment
+    ANOMALY_FLAG_FIXING_SECTION = {
+        RawParseAnomalyFlags.SPLIT_MERGE.value: ['session', 'segment'],
+        RawParseAnomalyFlags.ERROR_DISTANCE.value: ['session'],
+        RawParseAnomalyFlags.MISS_ACTIVE_LENGTH.value: ['segment'],
+        RawParseAnomalyFlags.STROKE_MISMATCH.value: ['session', 'segment'],
+        RawParseAnomalyFlags.POOL_LENGTH_WRONG.value: ['session', 'segment'],
+        RawParseAnomalyFlags.REST_TIME_ERROR.value: ['session', 'segment'],
+        RawParseAnomalyFlags.NO_STROKE.value: ['session', 'segment'],
+    }
     SWIM_STYLE_MAP = {
         "freestyle": "自由泳",
         "backstroke": "仰泳",
@@ -292,8 +303,8 @@ class FitRawFileParser(RawFileParser):
             source_type=RawFileTypeEnum.FIT.value,
             swim_session=swim_session,
             swim_heart_rate_zones=self._get_swim_heart_rate_zone_data(fitfile),
-            swim_length_segments=swim_segments['PoolLength'],
-            swim_lap_segments=swim_segments['Lap'],
+            swim_length_segments=swim_segments[RawSegmentWindowTypeEnum.POOL_LENGTH.value],
+            swim_lap_segments=swim_segments[RawSegmentWindowTypeEnum.LAP.value],
             swim_samples=swim_samples,
             device_info=self._get_divice_info(fitfile),
             anomaly_flags=swim_session.get("anomaly_flags"),
@@ -393,10 +404,9 @@ class FitRawFileParser(RawFileParser):
                                           formatter=lambda x: _extract_record_date(_utc_to_local_time(x))),
             "distance_meters":  MappingColumn("total_distance", False, 0, round),
             "duration_seconds":  MappingColumn("total_timer_time", True, formatter=_format_seconds),
-            "pool_length":  MappingColumn("pool_length", 
-                                          default=PoolLengthEnum.POOL_50M.value,
-                                          formatter=_format_pool_length),
+            "pool_length":  MappingColumn("pool_length", formatter=_format_pool_length),
             "moving_time":  MappingColumn("total_elapsed_time", False, 0, _format_seconds),
+            "num_active_lengths":  MappingColumn("num_active_lengths", default=0, formatter=lambda x: int(x)),
             # 配速与划水
             "avg_pace_seconds_per_100m":  MappingColumn("avg_speed", False, 0, _convert_avg_pace),
             "avg_swolf":  MappingColumn("avg_swolf", False, 0, _convert_swolf),
@@ -422,66 +432,44 @@ class FitRawFileParser(RawFileParser):
         session_data["source_type"] = RawFileTypeEnum.FIT.value
         session_data["pause_time"] = 0
         session_data["trainging_load_peak"] = None
-        training_flag = self._validate_training_flag(session)
-        session_data["training_flag"] = training_flag
         raw_length = self._get_fitfile_msg_list(fitfile, "length")
+        session_data["swim_style"] = self._get_swim_style(raw_length)
+        training_flag = self._validate_training_flag(session, raw_length)
+        session_data["training_flag"] = training_flag
         stroke_count = 0
         moving_time = 0.0
+        num_raw_lengths = 0
         for l in raw_length:
             _length_type = l.get("length_type", "")
             if _length_type.lower() == "active":
+                num_raw_lengths += 1
                 stroke_count += int(l.get("total_strokes", 0))
                 moving_time += float(l.get("total_timer_time", 0))
         moving_time = round(moving_time,2)
-        anomaly_flags = self._validate_anomaly_flags(session, raw_length)
-        swim_style = self._get_swim_style(session, raw_length)
-        if swim_style == self.ANORMAL_SWIM_STYLE:
-            anomaly_flags = (anomaly_flags or set()) | {RawParseAnomalyFlags.STROKE_MISMATCH.value}
-        
-        session_data["swim_style"] = swim_style
-        session_data["moving_time"] = moving_time
-        session_data["rest_time"] = round(session_data["duration_seconds"] - moving_time, 2)
-        continuous_flags = (RawParseTrainingFlags.CONTINUOUS.value,
-                            RawParseTrainingFlags.COOL_DOWN.value,
-                            RawParseTrainingFlags.WARM_UP.value)
-        if training_flag in continuous_flags and session_data["rest_time"] >= 10:
-            anomaly_flags = (anomaly_flags or set()) | {RawParseAnomalyFlags.REST_TIME_ERROR.value}
-
+        if moving_time <= session_data["duration_seconds"] and num_raw_lengths == int(session_data["num_active_lengths"]):
+            session_data["moving_time"] = moving_time
+        session_data["rest_time"] = round(session_data["duration_seconds"] - session_data["moving_time"], 2)
+        anomaly_flags = self._validate_anomaly_flags(session_data, num_raw_lengths)
         session_data["anomaly_flags"] = anomaly_flags
+        session_data["anomaly_fixed_status"] = _init_anomaly_fixed_status(anomaly_flags)
         session_data["stroke_count"] = stroke_count
         session_data["stroke_distance_cm"] = get_avg_stroke_distance_cm(session_data["distance_meters"], 
                                                                        stroke_count)
-        session_data["stroke_rate"] = get_avg_stroke_rate(stroke_count, moving_time)
-        
-        # 处理无划臂或者是单臂分解非完整划水的技术指标(划距，划数，划频，SWOLF)
-        if training_flag in (RawParseTrainingFlags.NO_STROKE.value,
-                             RawParseTrainingFlags.SINGLE_STROKE.value):
-            for k in ("avg_swolf", "stroke_count", "stroke_distance_cm", "stroke_rate"):
-                session_data[k] = 0
+        session_data["stroke_rate"] = get_avg_stroke_rate(stroke_count, session_data["moving_time"])
 
         return session_data
     
-    def _get_swim_style(self, 
-                        raw_session: Dict[str, Any], 
-                        raw_length: List[Dict[str, Any]]) -> str:
+    def _get_swim_style(self, raw_length: List[Dict[str, Any]]) -> str | None:
         """
-        获取游泳记录泳姿
+        获取游泳记录泳姿，这里只是简单通过单圏数据中的泳姿信息进行判断
+        更多途径识别，交由其他服务去处理
         
         Args:
-            raw_session (Dict[str, Any]): 游泳记录基本数据
             raw_length (List[Dict[str, Any]]): 游泳记录长度数据
         
         Returns:
             str: 泳姿信息
         """
-        description = raw_session.get("description", "")
-        style_map = {"混合泳", "反蛙泳"} | set(self.SWIM_STYLE_MAP.values())
-        for style in style_map:
-            if style in description:
-                return style
-        if '混合' in description or '组合' in description:
-            return "混合泳"
-    
         length_swim_styles = {l.get('swim_stroke') for l in raw_length if l.get('swim_stroke')}
         _len_ = len(length_swim_styles)
         if _len_ > 1:
@@ -489,7 +477,7 @@ class FitRawFileParser(RawFileParser):
         elif _len_ == 1:
             return _convert_swim_style(length_swim_styles.pop())
         else:
-            return self.ANORMAL_SWIM_STYLE
+            return None
 
     def _get_swim_segment_sample(self, fitfile: FitFile) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
         """
@@ -530,8 +518,8 @@ class FitRawFileParser(RawFileParser):
         session_id = generate_training_record_id(record_date)
         pool_length = session.get('pool_length')
         raw_segments = {
-            "PoolLength": self._get_fitfile_msg_list(fitfile, "length"),
-            "Lap": self._get_fitfile_msg_list(fitfile, "lap")
+            RawSegmentWindowTypeEnum.POOL_LENGTH.value: self._get_fitfile_msg_list(fitfile, "length"),
+            RawSegmentWindowTypeEnum.LAP.value: self._get_fitfile_msg_list(fitfile, "lap")
         }
         segments = []
         samples = self._get_swim_sample_data(fitfile)
@@ -541,7 +529,7 @@ class FitRawFileParser(RawFileParser):
             # Ensure sample_timestamp is datetime object if it isn't already
             if 'sample_timestamp' in samples_df.columns:
                 samples_df['sample_timestamp'] = pd.to_datetime(samples_df['sample_timestamp'])
-        segment_data = {"PoolLength": [], "Lap": []}
+        segment_data = {RawSegmentWindowTypeEnum.POOL_LENGTH.value: [], RawSegmentWindowTypeEnum.LAP.value: []}
         for key, segments in raw_segments.items():
             for number, data_source in enumerate(segments, start=1):
                 event = data_source.get("event").lower()
@@ -552,6 +540,7 @@ class FitRawFileParser(RawFileParser):
                 data["session_id"] = session_id
                 data["file_id"] = self.file_id
                 data["source_type"] = RawFileTypeEnum.FIT.value
+                data["window_type"] = key
                 data["segment_number"] = number
                 data["record_date"] = record_date
 
@@ -723,59 +712,53 @@ class FitRawFileParser(RawFileParser):
             device_product_name=device.get("product_name","")
         )
     
-    def _validate_anomaly_flags(self, raw_session: Dict[str, Any],
-                               raw_length: List[Dict[str, Any]]) -> Optional[set[str]]:
+    def _validate_anomaly_flags(self, session_data: Dict[str, Any],
+                               raw_active_lengths: int) -> Optional[set[str]]:
         """
-        获取异常标志，排除无划臂练习，练习标签已说明了
+        获取异常标志，只做简单的识别，更复杂的处理交由其他服务处理
         处理异常包括：
-        1. 误拆圈导致距离错误
-        2. 距离错误但圈数对
-        3. 池长单圏丢失而不完整
-        4. 无划臂
+        1. 池长单圏丢失而不完整（这个是FIT 文件格式问题）
+        2. 无划臂
+        3. 泳姿识别有误
+        4. 休息时间异常（持续游）
         
         Args:
-            raw_session (Dict[str, Any]): 原始会话数据
-            raw_length (List[str, Any]): 原始长度数据
+            session_data (Dict[str, Any]): 已处理的会话数据
+            raw_active_lengths int: 池长单圏数
 
         Returns:
             Optional[set[str]]: 异常标志，有可能是多个   
         """
         anomaly_flags = set()
-        pool_length = raw_session.get("pool_length")
-        description = raw_session.get("description")
+        pool_length = session_data.get("pool_length")
         if pool_length is None:
-            return None
-        if description and ("打腿" in description or "单臂分解" in description):
-            return None
-       
-        pool_length = round(pool_length)
-        distance = round(raw_session.get("total_distance"))
-        num_active_lengths = round(raw_session.get("num_active_lengths"))
-        active_length_distance = round(num_active_lengths * pool_length)
-        raw_active_lengths = sum([1 for l in raw_length if l.get('length_type','').lower() == 'active'])
+            anomaly_flags.add(RawParseAnomalyFlags.NO_STROKE.value)
+        else:
+            num_active_lengths = int(session_data.get("num_active_lengths"))
+            if raw_active_lengths != num_active_lengths:
+                anomaly_flags.add(RawParseAnomalyFlags.MISS_ACTIVE_LENGTH.value)
 
-        if active_length_distance > distance:
-            anomaly_flags.add(RawParseAnomalyFlags.SPLIT_MERGE.value)
-        elif active_length_distance < distance:
-            if pool_length == 25 and num_active_lengths == round(distance / 50):
-                anomaly_flags.add(RawParseAnomalyFlags.POOL_LENGTH_WRONG.value)
-            else:
-                anomaly_flags.add(RawParseAnomalyFlags.ERROR_DISTANCE.value)
+            if session_data.get("training_flag") == RawParseTrainingFlags.CONTINUOUS.value:
+                if session_data.get("rest_time") > 10:
+                    anomaly_flags.add(RawParseAnomalyFlags.REST_TIME_ERROR.value)
 
-        if raw_active_lengths != num_active_lengths:
-            anomaly_flags.add(RawParseAnomalyFlags.MISS_ACTIVE_LENGTH.value)
+        swim_style = session_data.get("swim_style")
+        if swim_style is None:
+            anomaly_flags.add(RawParseAnomalyFlags.STROKE_MISMATCH.value)
 
         return anomaly_flags or None
     
-    def _validate_training_flag(self, raw_session: Dict[str, Any]) -> Optional[str]:
+    def _validate_training_flag(self, raw_session: Dict[str, Any], raw_length: List[dict]) -> Optional[str]:
         """
-        获取训练标志，处理步骤：
+        获取训练标志，解析器只做可以准确识别训标志是否有划臂：
         1. 检测是否有划臂练习
-        2. 有划臂练习，再简单区分是持续练习，还是间歇练习
-        3. 再通过文件的描述内容，再尝试去细分持续和间歇练习
+        2. 否就返回无划臂
+        3. 返回可确定的一种持续游条件是：num_laps <= 1
+        4. 是返回None，交给之后服务去处理，这里就不再执行复杂逻辑处理
         
         Args:
             raw_session (Dict[str, Any]): 原始会话数据
+            raw_length (List[dict]): 原始池长单圏数据
 
         Returns:
             Optional[str]: 训练标志    
@@ -784,24 +767,15 @@ class FitRawFileParser(RawFileParser):
         pool_length = raw_session.get("pool_length")
         if pool_length is None:
             return RawParseTrainingFlags.NO_STROKE.value
+        else:
+            if len(raw_length) <=0:
+                return RawParseTrainingFlags.NO_STROKE.value
         
         # 有划臂练习，再去检测是否持续练习
         num_laps = raw_session.get("num_laps")
-        description = raw_session.get("description", "")
-        if num_laps is not None:
-            if "打腿" in description:
-                return RawParseTrainingFlags.NO_STROKE.value
-            if "单臂分解" in description:
-                return RawParseTrainingFlags.SINGLE_STROKE.value
-            if "热身" in description:
-                return RawParseTrainingFlags.WARM_UP.value
-            if "放松" in description:
-                return RawParseTrainingFlags.COOL_DOWN.value
-            if num_laps <= 1:
-                # 持续练习
-                return RawParseTrainingFlags.CONTINUOUS.value
-            else:
-                return RawParseTrainingFlags.REPETITION.value
+        if num_laps <= 1:
+            # 持续练习
+            return RawParseTrainingFlags.CONTINUOUS.value
         
         return None
 
@@ -832,24 +806,20 @@ class JsonRawFileParser(RawFileParser):
             if not self._is_swim_jsonfile(data):
                 raise RawFileInvalidError("JSON 文件内容格式无效！非游泳文件！")
             device_log = data.get("DeviceLog")
-            # 分段统计窗口数据
-            windows_data = self._get_swim_segment_data(device_log)
-            # 采样点数据
-            samples = self._get_swim_sample_data(device_log)
-            # 游泳概要数据（缺少技术指标数据，需要在Activity类型的统计窗口数据中获取技术指标数据）
+            # 会话，分段统计窗口和采样点数据
+            swim_session, windows_data, samples = self._get_session_windows_samples(device_log)
             header = device_log.get("Header")
-            swim_session = self._get_swim_session_data(header, windows_data, samples["events"])
 
             return RawFileSwimData(
                 file_id=self.file_id,
                 source_type=RawFileTypeEnum.JSON.value,
                 swim_session=swim_session,
-                swim_length_segments=windows_data['PoolLength'],
-                swim_lap_segments=windows_data['Lap'],
+                swim_length_segments=windows_data[RawSegmentWindowTypeEnum.POOL_LENGTH.value],
+                swim_lap_segments=windows_data[RawSegmentWindowTypeEnum.LAP.value],
                 swim_heart_rate_zones=self._get_swim_heart_rate_zone_data(header),
                 swim_samples=samples['metrics'],
                 swim_events=samples['events'],
-                device_info=self._get_divice_info(device_log.get("Device")),
+                device_info=self._get_divice_info(device_log),
                 anomaly_flags=swim_session.get("anomaly_flags"),
                 training_flag=swim_session.get("training_flag")
             )
@@ -877,10 +847,9 @@ class JsonRawFileParser(RawFileParser):
         device_log = data.get("DeviceLog")
         header = device_log.get("Header")
         dt_str = header.get("DateTime")
-        device = header.get("Device")
         
         metadata.swim_record_date = _extract_record_date(dt_str)
-        device_info = self._get_divice_info(device)
+        device_info = self._get_divice_info(device_log)
         metadata.device_manufacturer = device_info.device_manufacturer
         metadata.device_product_name = device_info.device_product_name
         metadata.device_product = device_info.device_product
@@ -913,25 +882,26 @@ class JsonRawFileParser(RawFileParser):
             has_start_time = (start_time != "")
                     
         return (is_swim_sport and has_start_time)
-
-    def _get_swim_session_data(self, log_header: Dict[str, Any],
-                               window_data: Dict[str, Any],
-                               event_samples: List[Dict[str, Any]]) -> Dict[str, Any]:
+    
+    def _get_session_windows_samples(self, device_log: Dict[str, Any]) -> Tuple[dict, dict, dict]:
         """
-        获取游泳记录数据
+        分别获取 Session、 统计窗口 和 采样点数据
 
         Args:
-            log_header: 游泳宏观数据
-            window_data: 各统计窗口数据（包含各技术指标数据），来自_get_swim_segment_data
-
+            device_log (Dict[str, Any]): 游泳文件所有数据
+        
         Returns:
-            dict: 游泳记录基本详细数据
+            Tuple[dict, dict, dict]: Session、 统计窗口 和 采样点数据
         """
+        window_datas = self._get_swim_segment_data(device_log)
+        samples = self._get_swim_sample_data(device_log)
+        event_samples = samples['events']
         extract_map = {
             "record_date":  MappingColumn("DateTime", True, formatter=_extract_record_date),
             "duration_seconds":  MappingColumn("Duration", True, formatter=_format_seconds),
             "distance_meters":  MappingColumn("Distance", True),
             "pool_length":  MappingColumn("PoolLength", True, formatter=_format_pool_length),
+            "num_active_lengths":  MappingColumn("PoolLengths", default=0, formatter=lambda x: int(x)),
             "pause_time":  MappingColumn("PauseDuration", formatter=_format_seconds),
             "calories_burned":  MappingColumn("Energy", formatter=_compute_calories_kcal),
             "recovery_time":  MappingColumn("RecoveryTime", formatter=_format_seconds),
@@ -942,134 +912,130 @@ class JsonRawFileParser(RawFileParser):
             "personal_feeling":  MappingColumn("Feeling", formatter=_extract_personal_feeling),
             "remark":  MappingColumn("Notes")
         }
+        log_header = device_log.get("Header")
         session = {"file_id": self.file_id, "source_type": RawFileTypeEnum.JSON.value}
         session.update(self._extract(log_header, extract_map))
         # 后使用活动统计窗口数据更新会话数据，确保技术指标数据的正确提取，虽然活动统计的用时有可能会小一位小数点，但影响不大。
-        session.update(window_data['Activity'][0])
+        activity_window_data = window_datas[RawSegmentWindowTypeEnum.ACTIVITY.value][0]
+        session.update(activity_window_data)
         session["session_id"] = generate_training_record_id(session["record_date"])
-        session["swim_style"] = self._get_swim_style(log_header, window_data['PoolLength'])
-        training_flag = self._validate_training_flag(log_header, window_data['Lap'])
-        anomaly_flags = self._validate_anomaly_flags(log_header, window_data['Activity'][0])
+        session["swim_style"] = self._get_swim_style(window_datas[RawSegmentWindowTypeEnum.POOL_LENGTH.value])
+        training_flag = self._validate_training_flag(session, window_datas, device_log.get("Zapps"),
+                                                     log_header.get("Settings", {}).get("AutoLap", {}))
+        anomaly_flags = self._validate_anomaly_flags(session)
         total_strokes = 0
         for e in event_samples:
             event_type = e.get('event_type')
             if event_type and event_type.lower() == 'stroke':
                 total_strokes += 1
         
-        continuous_flags = (RawParseTrainingFlags.CONTINUOUS.value,
-                                RawParseTrainingFlags.COOL_DOWN.value,
-                                RawParseTrainingFlags.WARM_UP.value)
-        if training_flag in continuous_flags:
-            session["stroke_count"] = total_strokes
-            session["stroke_distance_cm"] = get_avg_stroke_distance_cm(session["distance_meters"], total_strokes)
-            session["rest_time"] = _format_seconds(session["duration_seconds"] - session.get("moving_time"))
-            if session["rest_time"] >= 10:
-                anomaly_flags = (anomaly_flags or set()) | {RawParseAnomalyFlags.REST_TIME_ERROR.value}
-        elif training_flag in (RawParseTrainingFlags.NO_STROKE.value, RawParseTrainingFlags.SINGLE_STROKE.value):
-            session["stroke_count"] = 0
-            session["stroke_distance_cm"] = 0
+        session["stroke_count"] = total_strokes
+        session["stroke_distance_cm"] = get_avg_stroke_distance_cm(session["distance_meters"], total_strokes)
+        session["rest_time"] = _format_seconds(session["duration_seconds"] - session.get("moving_time"))
+        if session["rest_time"] <= 0:
             session["rest_time"] = 0
-        else:
-            session["stroke_count"] = total_strokes
-            session["stroke_distance_cm"] = get_avg_stroke_distance_cm(session["distance_meters"], total_strokes)
-            session["rest_time"] = _format_seconds(session["duration_seconds"] - session.get("moving_time"))
-
         session["training_flag"] = training_flag
         session["anomaly_flags"] = anomaly_flags
+        session["anomaly_fixed_status"] = _init_anomaly_fixed_status(anomaly_flags)
 
-        return session
+        return session, window_datas, samples
     
-    def _validate_training_flag(self, log_header: Dict[str, Any], lap_window: List[Dict[str, Any]]) -> Optional[str]:
+    def _validate_training_flag(self, session_data: Dict[str, Any], 
+                                window_datas: Dict[str, Any],
+                                zapps: list,
+                                autolap_setting: dict) -> Optional[str]:
         """
-        获取训练标志. JSON 文件数据暂时可正确判断训练类型：无划臂练习、间歇练习和持续练习
+        获取训练标志，不同于FIT文件，JSON文件就算是简单的处理，也要多出的可确实识别类型：
+        - 无划臂练习：没有基本池长单圏数据
+        - 间歇练习：有基本池长单圏数据，如果手表有选择“间歇训练”计划，那它认为是间歇练习，
+          如没有选择“间歇训练”计划，判断是否设置了按时间做自动分圏，有设置那可以认为是间歇练习
+        - 可确定的持续游：有基本池长单圏数据，缺失手动单圏和自动分圏数据，间歇圏数<=1，
+          虽然是自动距离分圏很大情况是持续游，但为了避免错误，这里不处理。
         
         Args:
-            log_header: 游泳宏观数据
-            lap_window: Lap 统计窗口数据
+            session_data (Dict[str, Any]): 会话数据
+            window_datas (Dict[str, Any]): 统计窗口数据
+            zapps (list): Zapps 数据
+            autolap_setting (dict): 自动分圏设置
         
         Returns:
             str: 训练标志
         """
-        pool_lengths = log_header.get("PoolLengths", 0)
+        pool_lengths = session_data.get("num_active_lengths")
         if not pool_lengths:
             return RawParseTrainingFlags.NO_STROKE.value
+        else:
+            num_laps = len(window_datas[RawSegmentWindowTypeEnum.LAP.value])
+            num_autolap = len(window_datas[RawSegmentWindowTypeEnum.AUTOLAP.value])
+            num_interval = len(window_datas[RawSegmentWindowTypeEnum.INTERVAL.value])
+            if zapps and num_laps > 0:
+                # 存在间歇计划，并且也有手动圏数，那更可以认为是间歇练习
+                return RawParseTrainingFlags.REPETITION.value
+            enabled = autolap_setting.get("Enabled")
+            duration = autolap_setting.get("Duration")
+            if enabled and duration:
+                return RawParseTrainingFlags.REPETITION.value
+            if num_interval <= 1 and num_laps == 0 and num_autolap == 0:
+                # 可确定的持续游
+                return RawParseTrainingFlags.CONTINUOUS.value
+
+        return None
         
-        # 有划臂练习，再去检测是否持续练习
-        description = log_header.get("Notes", "")
-        if description:
-            if "打腿" in description:
-                return RawParseTrainingFlags.NO_STROKE.value
-            if "单臂分解" in description:
-                return RawParseTrainingFlags.SINGLE_STROKE.value
-            if "热身" in description:
-                return RawParseTrainingFlags.WARM_UP.value
-            if "放松" in description:
-                return RawParseTrainingFlags.COOL_DOWN.value
-        if lap_window:
-            # 间歇练习
-            return RawParseTrainingFlags.REPETITION.value    
-        
-        return RawParseTrainingFlags.CONTINUOUS.value
-        
-    def _validate_anomaly_flags(self, log_header: Dict[str, Any], window_activity: Dict[str, Any]) -> Optional[set[str]]:
+    def _validate_anomaly_flags(self, session_data: Dict[str, Any]) -> Optional[set[str]]:
         """
-        获取异常标志，排除无划臂练习，练习标签已说明了
-        处理异常包括：
+        获取异常标志，处理异常包括：
         1. 距离错误但圈数对
         2. 泳姿识别有误
+        3. 划臂练习
+        4. 休息时间错误（持续游）
 
         Args:
-            log_header: 游泳宏观数据
-            window_activity: 池长统计窗口数据
+            session_data: 已处理的会话信息
 
         Returns:
             Optional[set[str]]: 异常标志，有可能是多个 
         """
-        pool_lengths = log_header.get("PoolLengths", 0)
+        pool_lengths = session_data.get("num_active_lengths")
         anomaly_flags = set()
         if not pool_lengths:
-            return None
-        
-        pool_length = round(log_header.get("PoolLength"))
-        distance = round(log_header.get("Distance"))
-        active_length_distance = round(pool_lengths * pool_length)
-        if active_length_distance > distance:
-            anomaly_flags.add(RawParseAnomalyFlags.ERROR_DISTANCE.value)
-        if window_activity and window_activity.get('swim_style') == self.ANORMAL_SWIM_STYLE:
+            anomaly_flags.add(RawParseAnomalyFlags.NO_STROKE.value)
+        else:
+            pool_length = int(session_data.get("pool_length").rstrip('m'))
+            distance = int(session_data.get("distance_meters"))
+            active_length_distance = pool_lengths * pool_length
+            if active_length_distance > distance:
+                anomaly_flags.add(RawParseAnomalyFlags.ERROR_DISTANCE.value)
+
+            if session_data.get("training_flag") == RawParseTrainingFlags.CONTINUOUS.value:
+                if session_data.get("rest_time") > 10:
+                    anomaly_flags.add(RawParseAnomalyFlags.REST_TIME_ERROR.value)
+
+        swim_style = session_data.get("swim_style")
+        if swim_style is None:
             # 泳姿识别有误
             anomaly_flags.add(RawParseAnomalyFlags.STROKE_MISMATCH.value)
 
         return anomaly_flags or None
     
-    def _get_swim_style(self, 
-                        log_header: Dict[str, Any], 
-                        window_length: List[Dict[str, Any]]) -> str:
+    def _get_swim_style(self, window_length: List[Dict[str, Any]]) -> str | None:
         """
         获取游泳记录泳姿
+        与FIT处理一样，只针对单圏数据中的泳姿信息处理，其他更多的识别方法由其他服务处理
         
         Args:
-            log_header (Dict[str, Any]): 游泳记录基本数据
             window_length (List[Dict[str, Any]]): 池长统计窗口数据
         
         Returns:
             str: 泳姿信息
         """
-        description = log_header.get("Notes")       
-        style_map = {"混合泳", "反蛙泳"} | set(self.SWIM_STYLE_MAP.values())
-        for style in style_map:
-            if style in description:
-                return style
-        if '混合' in description or '组合' in description:
-            return "混合泳"
-    
-        length_swim_styles = {l.get('swim_style') for l in window_length if l.get('swim_style') != self.ANORMAL_SWIM_STYLE}
+        length_swim_styles = {l.get('swim_style') for l in window_length if l.get('swim_style')}
         _len_ = len(length_swim_styles)
         if _len_ > 1:
             return "混合泳"
         elif _len_ == 1:
             return length_swim_styles.pop()
         else:
-            return self.ANORMAL_SWIM_STYLE
+            return None
 
     def _get_swim_segment_data(self, device_log: Dict[str, Any]) -> Dict[str, List[Dict[str, Any]]]:
         """
@@ -1084,7 +1050,9 @@ class JsonRawFileParser(RawFileParser):
         session_id = generate_training_record_id(record_date)
         log_windows = device_log.get("Windows")
         # 需要提取的统计窗口类型
-        window_types = {"PoolLength", "Lap", "Activity"}
+        activity_type = RawSegmentWindowTypeEnum.ACTIVITY.value
+        window_types = {RawSegmentWindowTypeEnum.POOL_LENGTH.value, RawSegmentWindowTypeEnum.LAP.value, activity_type,
+                        RawSegmentWindowTypeEnum.AUTOLAP.value, RawSegmentWindowTypeEnum.INTERVAL.value}
         # 提取字段映射表
         segment_map = {
             "swim_style":  MappingColumn("SwimStyle", True, formatter=_convert_swim_style),
@@ -1122,23 +1090,24 @@ class JsonRawFileParser(RawFileParser):
             segment["file_id"] = self.file_id
             segment["source_type"] = RawFileTypeEnum.JSON.value
             segment["record_date"] = record_date
-            if window_type != "Activity":
+            if window_type != activity_type:
                 end_time = _convert_time_iso8601(log.get("TimeISO8601"))
                 segment["start_time"] = _remove_microseconds(end_time - timedelta(seconds=segment["duration_seconds"]))
                 segment["end_time"] = _remove_microseconds(end_time)
                 segment["segment_number"] = segment_numbers[window_type]
                 segment["segment_type"] = _convert_segment_type(window_type)
+                segment["window_type"] = window_type
                 segment_numbers[window_type] += 1
-            if window_type == "PoolLength":
+            if window_type == RawSegmentWindowTypeEnum.POOL_LENGTH.value:
                 total_moving_time += segment["duration_seconds"]
                 total_stroke_count += segment["stroke_count"]
             windows[window_type].append(segment)
         total_moving_time = _format_seconds(total_moving_time)
-        stroke_distance_cm = get_avg_stroke_distance_cm(windows["Activity"][0]["distance_meters"],
+        stroke_distance_cm = get_avg_stroke_distance_cm(windows[activity_type][0]["distance_meters"],
                                                          total_stroke_count)
-        windows["Activity"][0]["moving_time"] = total_moving_time
-        windows["Activity"][0]["stroke_count"] = total_stroke_count
-        windows["Activity"][0]["stroke_distance_cm"] = stroke_distance_cm or 0
+        windows[activity_type][0]["moving_time"] = total_moving_time
+        windows[activity_type][0]["stroke_count"] = total_stroke_count
+        windows[activity_type][0]["stroke_distance_cm"] = stroke_distance_cm or 0
 
         return windows
 
@@ -1237,13 +1206,14 @@ class JsonRawFileParser(RawFileParser):
             
             # 提取事件数据
             if "Events" in sample:
+                _to_lower = lambda x: x.lower() if x else None
                 for event in allow_events:
                     if event in sample["Events"][0]:
                         event_field_map = {
                             "event_timestamp":  MappingColumn("TimeISO8601", formatter=_convert_time_iso8601),
-                            "event_type":  MappingColumn(f"Events.0.{event}.Type"),
+                            "event_type":  MappingColumn(f"Events.0.{event}.Type", formatter=_to_lower),
                             "prev_pool_length_duration_seconds":  MappingColumn("Events.0.Swimming.PrevPoolLengthDuration", formatter=_format_seconds),
-                            "prev_pool_length_style": MappingColumn("Events.0.Swimming.PrevPoolLengthStyle"),
+                            "prev_pool_length_style": MappingColumn("Events.0.Swimming.PrevPoolLengthStyle", formatter=_to_lower),
                             "total_lengths": MappingColumn("Events.0.Swimming.TotalLengths"),
                             "distance_meters":  MappingColumn("Distance", formatter=lambda x: round(x) if x else None),
                         }
@@ -1252,14 +1222,14 @@ class JsonRawFileParser(RawFileParser):
                         event_data["file_id"] = self.file_id
                         event_data["source_type"] = RawFileTypeEnum.JSON.value
                         event_data["record_date"] = record_date
-                        event_data["event_name"] = event
+                        event_data["event_name"] = event.lower()
                         events.append(event_data)
         time_series["metrics"] = list(metrics.values())
         time_series["events"] = sorted(events, key=lambda x: x["event_timestamp"])
 
         return time_series
 
-    def _get_divice_info(self, log_device: Dict[str, Any]) -> DeviceInfo:
+    def _get_divice_info(self, device_log: Dict[str, Any]) -> DeviceInfo:
         """
         获取设备信息
 
@@ -1268,12 +1238,16 @@ class JsonRawFileParser(RawFileParser):
         Returns:
             DeviceInfo: 设备信息
         """
+        header = device_log.get("Header")
+        log_device = device_log.get("Device")
         return DeviceInfo(
             device_name=log_device.get("Name",""),
             device_serial_number=log_device.get("SerialNumber",""),
             device_manufacturer=log_device.get("Manufacturer",""),
             device_product=log_device.get("Product",""),
-            device_product_name=log_device.get("ProductName","")
+            device_product_name=log_device.get("ProductName",""),
+            autolap_setting=header.get("Settings", {}).get("AutoLap"),
+            zapps_info=log_device.get("Zapps")
         )
 
 
@@ -1481,10 +1455,10 @@ def _convert_swim_style(swim_style: str) -> str:
     转换泳姿，英文描述 → 中文描述
     """
     if swim_style is None:
-        return RawFileParser.ANORMAL_SWIM_STYLE
+        return None
     style_map = RawFileParser.SWIM_STYLE_MAP
     swim_style = swim_style.lower()
-    return style_map.get(swim_style, RawFileParser.ANORMAL_SWIM_STYLE)
+    return style_map.get(swim_style, None)
 
 
 def _convert_segment_type(segment_type: str) -> str:
@@ -1499,3 +1473,23 @@ def _convert_segment_type(segment_type: str) -> str:
         "lap": SegmentTypeEnum.MANUAL.value,
     }
     return segment_map.get(segment_type.lower(), None)
+
+def _init_anomaly_fixed_status(anomaly_flags: set[str]) -> Dict[str, Dict[str, bool]] | None:
+    """
+    初始化异常修复状态
+    
+    Args:
+        anomaly_flags: 异常标记
+
+    Returns:
+        Dict[str, Dict[str, bool]] | None: 异常修复状态
+    """
+    if anomaly_flags:
+        fixed_status = {}
+        for flag in anomaly_flags:
+            section = RawFileParser.ANOMALY_FLAG_FIXING_SECTION.get(flag)
+            if section:
+                fixed_status[flag] = {s: False for s in section}
+        
+        return fixed_status or None
+    return None
