@@ -399,8 +399,8 @@ class FileParseService:
             fit_distance = data_source.get(RawFileTypeEnum.FIT.value, {}).get('distance_meters')
             json_distance = data_source.get(RawFileTypeEnum.JSON.value, {}).get('distance_meters')
             if fit_distance and json_distance and fit_distance != json_distance:
-                # 两者不相等，即是FIT做了距离修正，表示距离数据异常，而JSON已明确识别出“距离错误而圏数对”的异常
-                # 所以在此只需要做“多分折单圏”，或者“池长设置错误”的识别
+                # 两者不相等，即是FIT做了距离修正，表示距离数据异常，而JSON已明确识别出"距离错误而圏数对"的异常
+                # 所以在此只需要做"多分折单圏"，或者"池长设置错误"的识别
                 pool_length = int(swim_session.get('pool_length').rstrip('m'))
                 num_active_lengths = swim_session.get('num_active_lengths')
                 new_pool_length = round(fit_distance / num_active_lengths)
@@ -545,31 +545,42 @@ class FileParseService:
                            swim_segments: List[Dict[str, Any]],
                            swim_events: List[Dict[str, Any]]) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
         """
-        编程修复异常数据。只做简单识别处理，只针对会话和分段数据
-        1. 错误分拆单圏的距离异常处理
-        2. 单圏数对而距离异常处理
-        3. 泳姿误识别处理
-        4. 无划臂处理
+        编程修复异常数据。只做简单识别处理，只针对会话和分段数据。
+        按优先级顺序处理（高优先级先处理），保证依赖关系正确。
         """
+        # 优先级 1→7 升序
+        _anomaly_priority = (
+            RawParseAnomalyFlags.MISS_ACTIVE_LENGTH.value,
+            RawParseAnomalyFlags.POOL_LENGTH_WRONG.value,
+            RawParseAnomalyFlags.ERROR_DISTANCE.value,
+            RawParseAnomalyFlags.SPLIT_MERGE.value,
+            RawParseAnomalyFlags.STROKE_MISMATCH.value,
+            RawParseAnomalyFlags.REST_TIME_ERROR.value,
+            RawParseAnomalyFlags.NO_STROKE.value,
+        )
         fix_anomaly_map = {
-            RawParseAnomalyFlags.NO_STROKE.value: _fix_anomaly_no_stroke,
-            RawParseAnomalyFlags.ERROR_DISTANCE.value: _fix_anomaly_error_distance,
-            RawParseAnomalyFlags.SPLIT_MERGE.value: _fix_anomaly_split_merge,
             RawParseAnomalyFlags.MISS_ACTIVE_LENGTH.value: _fix_anomaly_miss_active_length,
             RawParseAnomalyFlags.POOL_LENGTH_WRONG.value: _fix_anomaly_pool_length_wrong,
+            RawParseAnomalyFlags.ERROR_DISTANCE.value: _fix_anomaly_error_distance,
+            RawParseAnomalyFlags.SPLIT_MERGE.value: _fix_anomaly_split_merge,
             RawParseAnomalyFlags.STROKE_MISMATCH.value: _fix_anomaly_stroke_mismatch,
             RawParseAnomalyFlags.REST_TIME_ERROR.value: _fix_anomaly_rest_time_wrong,
+            RawParseAnomalyFlags.NO_STROKE.value: _fix_anomaly_no_stroke,
         }
         session_data = swim_session.copy()
         segment_data = swim_segments.copy()
         anomaly_flags = swim_session.get('anomaly_flags')
         if anomaly_flags:
-            for flag in anomaly_flags:
-                fix_func = fix_anomaly_map.get(flag)
-                if not fix_func:
+            anomaly_set = set(anomaly_flags)
+            for flag in _anomaly_priority:
+                if flag not in anomaly_set:
                     continue
-                else:
-                    session_data, segment_data=fix_func(session_data, segment_data, swim_events, flag)
+                fix_func = fix_anomaly_map.get(flag)
+                if fix_func is None:
+                    continue
+                session_data, segment_data = fix_func(
+                    session_data, segment_data, swim_events, flag,
+                )
 
         return session_data, segment_data
         
@@ -1049,75 +1060,193 @@ def _fix_anomaly_no_stroke(swim_session: dict, swim_segment: list[dict],
                            anomaly_flag: str) -> tuple[dict, list[dict]]:
     """
     处理无划臂或者是单臂分解非完整划水技术指标(划距，划数，划频，SWOLF等)
-    另外，还要重新计算移动和休息时间，而移动时间来自lap类型分段的奇数段，而分段也要重新把偶数段标志“空间”
+    另外，还要重新计算移动和休息时间。
+
+    数量检测逻辑：
+    - 活动分段（奇数 LAP）== 空闲分段（偶数 LAP）→ 标准逻辑
+    - 活动分段 > 空闲分段 → 需判断是否为多出的零时长方段：
+      A) 从 remark 第一句话中提取实际分组数
+      B) 若有提取结果，对比实际分组数
+      C) 若无提取结果，判断多出的活动分段时长是否为零
     """
     session_data = swim_session.copy()
     training_flag = swim_session.get("training_flag")
-    fixed_status = swim_session.get("anomaly_fixed_status", {}).get(anomaly_flag)
-    if not fixed_status:
-        return session_data, swim_segment
     segment_df = pd.DataFrame(swim_segment)
-    segment_df = segment_df.replace({np.nan: None, pd.NaT: None})
 
     if training_flag in (RawParseTrainingFlags.NO_STROKE.value,
                             RawParseTrainingFlags.SINGLE_STROKE.value):
         # 会话数据修复: 划距，划数，划频，SWOLF，配速，移动时间和休息时间
         # 段数据修复: 划数，划频，SWOLF，配速，泳姿，距离
-        has_fixed_session = fixed_status.get('session')
-        has_fixed_segment = fixed_status.get('segment')
-        if not has_fixed_session:
-            lap_mask = segment_df['window_type']==RawSegmentWindowTypeEnum.LAP.value
-            active_lap_mask = lap_mask & (segment_df['segment_number'] % 2 == 1)
-            moving_time = round(float(segment_df.loc[active_lap_mask,'duration_seconds'].sum()),
-                                2)
-            session_data['moving_time'] = moving_time
-            session_data['rest_time'] = round(swim_session['duration_seconds'] - moving_time,2)
-            for k in ("avg_swolf", "stroke_count", "stroke_distance_cm", "stroke_rate"):
-                session_data[k] = 0
-            if not swim_session['distance_meters']:
-                session_data['avg_pace_seconds_per_100m'] = 0
-            else:
-                session_data['avg_pace_seconds_per_100m'] = get_avg_pace_per_100m(moving_time, swim_session['distance_meters'])
-            session_data['anomaly_fixed_status'][anomaly_flag]['session'] = True
-    
-        if not has_fixed_segment:
-            lap_mask = segment_df['window_type']==RawSegmentWindowTypeEnum.LAP.value
+
+        # ── 计算活动/空闲分段数量 ──────────────────────────
+        lap_mask = segment_df['window_type'] == RawSegmentWindowTypeEnum.LAP.value
+        active_lap_mask = lap_mask & (segment_df['segment_number'] % 2 == 1)
+        idle_lap_mask = lap_mask & (segment_df['segment_number'] % 2 == 0)
+        active_count = active_lap_mask.sum()
+        idle_count = idle_lap_mask.sum()
+
+        # ── 判断是否实际为相等（多出一个零时长方段视为相等）──
+        equal_counts, actual_group = _determine_equal_no_stroke_counts(
+            swim_session, segment_df, active_lap_mask, active_count, idle_count,
+        )
+
+        # ── 弃除超出实际分组数的分段 ──────────────────────────
+        if actual_group is not None:
+            if active_count > actual_group:
+                active_indices_to_drop = segment_df[active_lap_mask].index[
+                    actual_group:
+                ]
+                segment_df.drop(active_indices_to_drop, inplace=True)
+                logger.debug(
+                    "Dropped %d excess active segment(s) (actual_group=%d)",
+                    len(active_indices_to_drop), actual_group,
+                )
+            if idle_count > actual_group:
+                idle_indices_to_drop = segment_df[idle_lap_mask].index[
+                    actual_group:
+                ]
+                segment_df.drop(idle_indices_to_drop, inplace=True)
+                logger.debug(
+                    "Dropped %d excess idle segment(s) (actual_group=%d)",
+                    len(idle_indices_to_drop), actual_group,
+                )
+            # 重新计算 mask 和计数
+            segment_df = segment_df.reset_index(drop=True)
+            lap_mask = segment_df['window_type'] == RawSegmentWindowTypeEnum.LAP.value
             active_lap_mask = lap_mask & (segment_df['segment_number'] % 2 == 1)
             idle_lap_mask = lap_mask & (segment_df['segment_number'] % 2 == 0)
-            segment_df.loc[lap_mask,
-                ['distance_meters',"avg_swolf", "stroke_count", "stroke_rate"]] = 0
-            segment_df.loc[lap_mask, 'avg_pace_seconds_per_100m'] = 0.0
-            segment_df.loc[lap_mask, 'swim_style'] = None
-            segment_df.loc[idle_lap_mask, 'segment_type'] = SegmentTypeEnum.IDLE.value
-            if swim_session['distance_meters']:
-                lengths = len(segment_df[active_lap_mask])
-                segment_distance = int(swim_session['distance_meters'] / lengths)
-                segment_df.loc[active_lap_mask, 'distance_meters'] = segment_distance
-                segment_df.loc[active_lap_mask, 'swim_style'] = swim_session['swim_style']
-                segment_df_duration = segment_df.loc[active_lap_mask, 'duration_seconds']
-                segment_df.loc[active_lap_mask, 'avg_pace_seconds_per_100m'] = segment_df_duration / (segment_distance / 100)
-                idle_lens = len(segment_df[idle_lap_mask])
-                # 当空闲分段数idle_lens == lengths时，需要对最后一个空闲分段的时长做处理：使用休息时间 - 前（idle_lens-1）个空闲的时长之和
-                if idle_lens > 0 and idle_lens == lengths:
-                    # Get durations of all idle segments except the last one
-                    previous_idle_durations = segment_df.loc[idle_lap_mask, 'duration_seconds'].iloc[:-1]
-                    sum_previous_idle = previous_idle_durations.sum()
-                    
-                    # Calculate the remaining duration for the last idle segment
-                    last_idle_duration = round(session_data['rest_time'] - sum_previous_idle, 2)
-                    
-                    # Ensure the duration is not negative due to data discrepancies
-                    if last_idle_duration < 0:
-                        last_idle_duration = 0.0
+            active_count = active_lap_mask.sum()
+            idle_count = idle_lap_mask.sum()
 
-                    # Update the last idle segment's duration in the DataFrame
-                    # Get the index of the last idle segment
-                    last_idle_index = segment_df.loc[idle_lap_mask].index[-1]
-                    segment_df.at[last_idle_index, 'duration_seconds'] = last_idle_duration
+        if equal_counts:
+            # 标准逻辑：活动分段时长和 = 移动时间
+            moving_time = round(
+                float(segment_df.loc[active_lap_mask, 'duration_seconds'].sum()), 2,
+            )
+        else:
+            # 不等逻辑：空闲分段时长和 = 空闲时间，移动时间 = 总时长 - 空闲时间
+            idle_time = round(
+                float(segment_df.loc[idle_lap_mask, 'duration_seconds'].sum()), 2,
+            )
+            moving_time = round(swim_session['duration_seconds'] - idle_time, 2)
 
-            session_data['anomaly_fixed_status'][anomaly_flag]['segment'] = True
-    
-    return session_data, segment_df.to_dict(orient='records')
+        session_data['moving_time'] = moving_time
+        if equal_counts:
+            session_data['rest_time'] = round(swim_session['duration_seconds'] - moving_time, 2)
+        else:
+            # 不等时 rest_time 直接用空闲分段时长和
+            session_data['rest_time'] = idle_time
+        for k in ("avg_swolf", "stroke_count", "stroke_distance_cm", "stroke_rate"):
+            session_data[k] = 0
+        if not swim_session['distance_meters']:
+            session_data['avg_pace_seconds_per_100m'] = 0
+        else:
+            session_data['avg_pace_seconds_per_100m'] = get_avg_pace_per_100m(
+                moving_time, swim_session['distance_meters'],
+            )
+        session_data['anomaly_fixed_status'][anomaly_flag]['session'] = True
+
+        segment_df.loc[lap_mask,
+            ['distance_meters', "avg_swolf", "stroke_count", "stroke_rate"]] = 0
+        segment_df.loc[lap_mask, 'avg_pace_seconds_per_100m'] = 0.0
+        segment_df.loc[lap_mask, 'swim_style'] = None
+        segment_df.loc[idle_lap_mask, 'segment_type'] = SegmentTypeEnum.IDLE.value
+
+        # 真实活动分段：数量相同时 = active_lap_mask；实际相等但多一个零时长 → 去掉最后一个
+        if equal_counts and active_count > idle_count:
+            real_active = active_lap_mask.copy()
+            real_active_idx = segment_df[real_active].index
+            real_active[real_active_idx[-1]] = False
+            active_len = idle_count
+        else:
+            real_active = active_lap_mask
+            active_len = active_count
+        segment_df.loc[real_active, 'swim_style'] = f"{swim_session['swim_style']}-无划臂"
+        if swim_session['distance_meters'] and active_len:
+            active_indices = segment_df[real_active].index
+            segment_distance = int(swim_session['distance_meters'] / active_len)
+            segment_df.loc[real_active, 'distance_meters'] = segment_distance
+            segment_df_duration = segment_df.loc[real_active, 'duration_seconds']
+            segment_df.loc[real_active, 'avg_pace_seconds_per_100m'] = (
+                segment_df_duration / (segment_distance / 100)
+            )
+
+            # 不等时调整最后一个活动分段的时长
+            if not equal_counts and active_len > 0:
+                moving_time = session_data['moving_time']
+                if len(active_indices) > 1:
+                    prev_active_time = float(
+                        segment_df.loc[active_indices[:-1], 'duration_seconds'].sum()
+                    )
+                else:
+                    prev_active_time = 0.0
+                last_duration = round(moving_time - prev_active_time, 2)
+                if last_duration < 0:
+                    last_duration = 0.0
+                segment_df.at[active_indices[-1], 'duration_seconds'] = last_duration
+                segment_df.at[active_indices[-1], 'avg_pace_seconds_per_100m'] = (
+                    last_duration / (segment_distance / 100) if segment_distance > 0 else 0.0
+                )
+
+            idle_len = idle_count
+            # 当空闲分段数 idle_len == active_len 时，调整最后一个空闲分段时长
+            if idle_len > 0 and idle_len == active_len:
+                previous_idle = segment_df.loc[idle_lap_mask, 'duration_seconds'].iloc[:-1]
+                last_idle = round(session_data['rest_time'] - float(previous_idle.sum()), 2)
+                if last_idle < 0:
+                    last_idle = 0.0
+                segment_df.at[segment_df[idle_lap_mask].index[-1], 'duration_seconds'] = last_idle
+
+        session_data['anomaly_fixed_status'][anomaly_flag]['segment'] = True
+
+    return session_data, segment_df.replace({np.nan: None, pd.NaT: None}).to_dict(orient='records')
+
+
+
+def _determine_equal_no_stroke_counts(
+    swim_session: dict,
+    segment_df: pd.DataFrame,
+    active_lap_mask,
+    active_count: int,
+    idle_count: int,
+) -> tuple[bool, Optional[int]]:
+    """判断无划臂 session 的活动/空闲分段是否实际数量相等。
+
+    返回 (equal_counts, actual_group_from_remark)。
+
+    当 active_count == idle_count → (True, actual_group)
+    当 active_count == idle_count + 1 → 检测多出的活动分段是否为零时长：
+       A) 从 remark 第一句提取实际分组数
+       B) 有提取结果 → 对比
+       C) 无提取结果 → 判断多出分段时长是否为零
+    其他 → (False, None)
+    """
+    # ── 提取 remark 中的实际分组数 ──────────────────────────────
+    actual_group = None
+    remark = (swim_session.get('remark') or '').strip()
+    if remark:
+        first_sentence = remark.split('。')[0]
+        interval_info = _extract_swim_interval_info(first_sentence)
+        if interval_info is not None:
+            actual_group = interval_info[0]  # 第一项为组数
+
+    if active_count == idle_count:
+        return True, actual_group
+    if active_count != idle_count + 1:
+        return False, actual_group
+
+    # ── 多出一个活动分段，检测是否为虚假的零时长方段 ──────────────
+    active_indices = segment_df[active_lap_mask].index
+    extra_seg_duration = segment_df.at[active_indices[-1], 'duration_seconds'] or 0
+
+    # A + B：尝试从 remark 提取实际分组数
+    if actual_group is not None:
+        if actual_group == idle_count or actual_group == active_count - 1:
+            return True, actual_group
+        return False, actual_group
+
+    # C：无提取结果，判断多出的活动分段时长是否为零
+    return extra_seg_duration == 0, actual_group
 
 def _fix_anomaly_error_distance(swim_session: dict, swim_segment: list[dict], 
                                 swim_events: list[dict], anomaly_flag: str) -> tuple[dict, list[dict]]:
@@ -1125,14 +1254,11 @@ def _fix_anomaly_error_distance(swim_session: dict, swim_segment: list[dict],
     处理距离错误但圈数对的异常情况：整体的划距和配速
     """
     session_data = swim_session.copy()
-    fixed_status = swim_session.get("anomaly_fixed_status", {}).get(anomaly_flag)
-    has_fixed_session = fixed_status.get('session')
-    if not has_fixed_session:
-        session_data['avg_pace_seconds_per_100m'] = get_avg_pace_per_100m(
-            session_data['moving_time'], session_data['distance_meters'])
-        session_data['stroke_distance_cm'] = get_avg_stroke_distance_cm(
-            session_data['distance_meters'], session_data['stroke_count'])
-        session_data['anomaly_fixed_status'][anomaly_flag]['session'] = True
+    session_data['avg_pace_seconds_per_100m'] = get_avg_pace_per_100m(
+        session_data['moving_time'], session_data['distance_meters'])
+    session_data['stroke_distance_cm'] = get_avg_stroke_distance_cm(
+        session_data['distance_meters'], session_data['stroke_count'])
+    session_data['anomaly_fixed_status'][anomaly_flag]['session'] = True
 
     return session_data, swim_segment
 
@@ -1143,17 +1269,14 @@ def _fix_anomaly_split_merge(swim_session: dict, swim_segment: list[dict],
     而分段数据处理的逻辑比较复杂和多变，或者由智能体或者手动处理
     """
     session_data = swim_session.copy()
-    fixed_status = swim_session.get("anomaly_fixed_status", {}).get(anomaly_flag)
-    has_fixed_session = fixed_status.get('session')
-    if not has_fixed_session:
-        pool_length = int(swim_session['pool_length'].rstrip('m'))
-        pool_length_nums = int(session_data['distance_meters'] / pool_length)
-        session_data['avg_swolf'] = round((session_data['stroke_count'] + session_data['moving_time'])/pool_length_nums)
-        session_data['avg_pace_seconds_per_100m'] = get_avg_pace_per_100m(
-            session_data['moving_time'], session_data['distance_meters'])
-        session_data['stroke_distance_cm'] = get_avg_stroke_distance_cm(
-            session_data['distance_meters'], session_data['stroke_count'])
-        session_data['anomaly_fixed_status'][anomaly_flag]['session'] = True
+    pool_length = int(swim_session['pool_length'].rstrip('m'))
+    pool_length_nums = int(session_data['distance_meters'] / pool_length)
+    session_data['avg_swolf'] = round((session_data['stroke_count'] + session_data['moving_time'])/pool_length_nums)
+    session_data['avg_pace_seconds_per_100m'] = get_avg_pace_per_100m(
+        session_data['moving_time'], session_data['distance_meters'])
+    session_data['stroke_distance_cm'] = get_avg_stroke_distance_cm(
+        session_data['distance_meters'], session_data['stroke_count'])
+    session_data['anomaly_fixed_status'][anomaly_flag]['session'] = True
 
     return session_data, swim_segment
 
@@ -1163,14 +1286,11 @@ def _fix_anomaly_miss_active_length(swim_session: dict, swim_segment: list[dict]
     处理丢失某个池长单圈的异常情况，这个情况主要是FIT 文件丢失了某个池长单圈的记录，正常做合并后就会自动处理了，这里不会做任何修改，这是检查，修改状态
     """
     session_data = swim_session.copy()
-    fixed_status = swim_session.get("anomaly_fixed_status", {}).get(anomaly_flag)
-    has_fixed_segment = fixed_status.get('segment')
-    if not has_fixed_segment:
-        pool_length = int(swim_session['pool_length'].rstrip('m'))
-        pool_length_nums = int(session_data['distance_meters'] / pool_length)
-        segment_df = pd.DataFrame(swim_segment)
-        segment_length_nums = len(segment_df[segment_df['segment_type']==SegmentTypeEnum.BASIC.value])
-        session_data['anomaly_fixed_status'][anomaly_flag]['segment'] = (pool_length_nums == segment_length_nums)
+    pool_length = int(swim_session['pool_length'].rstrip('m'))
+    pool_length_nums = int(session_data['distance_meters'] / pool_length)
+    segment_df = pd.DataFrame(swim_segment)
+    segment_length_nums = len(segment_df[segment_df['segment_type']==SegmentTypeEnum.BASIC.value])
+    session_data['anomaly_fixed_status'][anomaly_flag]['segment'] = (pool_length_nums == segment_length_nums)
 
     return session_data, swim_segment
 
@@ -1213,28 +1333,24 @@ def _fix_anomaly_pool_length_wrong(swim_session: dict, swim_segment: list[dict],
                 }},
             }, 'anomaly_fixed_status')
 
-        fixed_status = swim_session.get("anomaly_fixed_status", {}).get(anomaly_flag)
-        has_fixed_session = fixed_status.get('session')
-        has_fixed_segment = fixed_status.get('segment')
         fixed_length = fixed_pool_length.get(pool_length, pool_length)
-        if not has_fixed_session:
-            session_data['pool_length'] = length_map.get(fixed_length)
-            session_data['avg_pace_seconds_per_100m'] = get_avg_pace_per_100m(
-                session_data['moving_time'], session_data['distance_meters'])
-            session_data['stroke_distance_cm'] = get_avg_stroke_distance_cm(
-                session_data['distance_meters'], session_data['stroke_count'])
-            if new_anomaly_flag:
-                fixed_length_nums = int(session_data['distance_meters'] / fixed_length)
-                session_data['avg_swolf'] = get_avg_swolf(session_data['stroke_count'], 
-                                                          session_data['moving_time'], 
-                                                          fixed_length_nums)
-                session_data['anomaly_fixed_status'][new_anomaly_flag]['session'] = True
-            session_data['anomaly_fixed_status'][anomaly_flag]['session'] = True
+        session_data['pool_length'] = length_map.get(fixed_length)
+        session_data['avg_pace_seconds_per_100m'] = get_avg_pace_per_100m(
+            session_data['moving_time'], session_data['distance_meters'])
+        session_data['stroke_distance_cm'] = get_avg_stroke_distance_cm(
+            session_data['distance_meters'], session_data['stroke_count'])
+        if new_anomaly_flag:
+            fixed_length_nums = int(session_data['distance_meters'] / fixed_length)
+            session_data['avg_swolf'] = get_avg_swolf(session_data['stroke_count'],
+                                                      session_data['moving_time'],
+                                                      fixed_length_nums)
+            session_data['anomaly_fixed_status'][new_anomaly_flag]['session'] = True
 
-        if not has_fixed_segment:
-            segment_df.loc[basic_mask, 'distance_meters'] = fixed_length
-            segment_df.loc[basic_mask, 'avg_pace_seconds_per_100m'] = base_segment_df['duration_seconds'] / (fixed_length / 100)
-            session_data['anomaly_fixed_status'][anomaly_flag]['segment'] = True
+        session_data['anomaly_fixed_status'][anomaly_flag]['session'] = True
+
+        segment_df.loc[basic_mask, 'distance_meters'] = fixed_length
+        segment_df.loc[basic_mask, 'avg_pace_seconds_per_100m'] = base_segment_df['duration_seconds'] / (fixed_length / 100)
+        session_data['anomaly_fixed_status'][anomaly_flag]['segment'] = True
 
     return session_data, segment_df.to_dict(orient='records')
     
@@ -1251,12 +1367,9 @@ def _fix_anomaly_stroke_mismatch(swim_session: dict, swim_segment: list[dict],
     segment_df = segment_df.replace({np.nan: None, pd.NaT: None})
     swim_style = session_data.get('swim_style')
     if swim_style and swim_style != '混合泳':
-        fixed_status = swim_session.get("anomaly_fixed_status", {}).get(anomaly_flag)
-        has_fixed_segment = fixed_status.get('segment')
-        if not has_fixed_segment:
-            basic_mask = (segment_df['segment_type']==SegmentTypeEnum.BASIC.value) | (segment_df['window_type']==RawSegmentWindowTypeEnum.LAP.value)
-            segment_df.loc[basic_mask, 'swim_style'] = swim_style
-            session_data['anomaly_fixed_status'][anomaly_flag]['segment'] = True
+        basic_mask = (segment_df['segment_type']==SegmentTypeEnum.BASIC.value) | (segment_df['segment_type']==SegmentTypeEnum.MANUAL.value)
+        segment_df.loc[basic_mask, 'swim_style'] = swim_style
+        session_data['anomaly_fixed_status'][anomaly_flag]['segment'] = True
 
     return session_data, segment_df.to_dict(orient='records')
 
@@ -1281,36 +1394,33 @@ def _fix_anomaly_rest_time_wrong(swim_session: dict, swim_segment: list[dict],
     if not idle_pool_length_df.empty:
         # 空间单圏中需要判断是否有来自首圏，如是，则需要减去6秒，因为开始出发到第一次划臂是有几秒的空闲
         is_first_pool_length = idle_pool_length_df['segment_number'].iloc[0]==1
-        fixed_status = swim_session.get("anomaly_fixed_status", {}).get(anomaly_flag)
-        has_fixed_session = fixed_status.get('session')
-        if not has_fixed_session:
-            pool_length = int(swim_session['pool_length'].rstrip('m'))
-            pool_length_nums = int(session_data['distance_meters'] / pool_length)
-            not_idle_time = round(float(idle_pool_length_df['duration_seconds'].sum()), 2)
-            if is_first_pool_length:
-                # 如果是首圏，则需要从事件数据中获取需要扣除的正常空闲时间，如果找不到，则直接减去6秒
-                if swim_event:
-                    # 首个event_name=='swimming' and event_type=='turn' and prev_pool_length_style=='other' and total_lengths==0
-                    event_df = pd.DataFrame(swim_event)
-                    first_idle_event_mask = ((event_df['event_name']==RawEventNameEnum.SWIMMING.value) & 
-                                             (event_df['event_type']==RawEventTypeEnum.TURN.value) & 
-                                             (event_df['prev_pool_length_style']=='other') &
-                                             (event_df['total_lengths']==0))
-                    event_df_first_idle = event_df[first_idle_event_mask]
-                    right_first_idle_time = None
-                    if not event_df_first_idle.empty:
-                       right_first_idle_time = float(event_df_first_idle['prev_pool_length_duration_seconds'].iloc[0])
-                    not_idle_time -= right_first_idle_time or 6
+        pool_length = int(swim_session['pool_length'].rstrip('m'))
+        pool_length_nums = int(session_data['distance_meters'] / pool_length)
+        not_idle_time = round(float(idle_pool_length_df['duration_seconds'].sum()), 2)
+        if is_first_pool_length:
+            # 如果是首圏，则需要从事件数据中获取需要扣除的正常空闲时间，如果找不到，则直接减去6秒
+            if swim_event:
+                # 首个event_name=='swimming' and event_type=='turn' and prev_pool_length_style=='other' and total_lengths==0
+                event_df = pd.DataFrame(swim_event)
+                first_idle_event_mask = ((event_df['event_name']==RawEventNameEnum.SWIMMING.value) &
+                                         (event_df['event_type']==RawEventTypeEnum.TURN.value) &
+                                         (event_df['prev_pool_length_style']=='other') &
+                                         (event_df['total_lengths']==0))
+                event_df_first_idle = event_df[first_idle_event_mask]
+                right_first_idle_time = None
+                if not event_df_first_idle.empty:
+                   right_first_idle_time = float(event_df_first_idle['prev_pool_length_duration_seconds'].iloc[0])
+                not_idle_time -= right_first_idle_time or 6
 
-            session_data['moving_time'] = round(session_data['moving_time'] + not_idle_time, 2)
-            session_data['rest_time'] = round(session_data['rest_time'] - not_idle_time, 2)
-            session_data['avg_pace_seconds_per_100m'] = get_avg_pace_per_100m(
-                session_data['moving_time'], session_data['distance_meters'])
-            session_data['stroke_rate'] = get_avg_stroke_rate(session_data['stroke_count'], session_data['moving_time'])
-            session_data['avg_swolf'] = get_avg_swolf(session_data['stroke_count'], 
-                                                     session_data['moving_time'], 
-                                                     pool_length_nums)
-            session_data['anomaly_fixed_status'][anomaly_flag]['session'] = True
+        session_data['moving_time'] = round(session_data['moving_time'] + not_idle_time, 2)
+        session_data['rest_time'] = round(session_data['rest_time'] - not_idle_time, 2)
+        session_data['avg_pace_seconds_per_100m'] = get_avg_pace_per_100m(
+            session_data['moving_time'], session_data['distance_meters'])
+        session_data['stroke_rate'] = get_avg_stroke_rate(session_data['stroke_count'], session_data['moving_time'])
+        session_data['avg_swolf'] = get_avg_swolf(session_data['stroke_count'],
+                                                 session_data['moving_time'],
+                                                 pool_length_nums)
+        session_data['anomaly_fixed_status'][anomaly_flag]['session'] = True
 
     return session_data, swim_segment
 
@@ -1357,13 +1467,13 @@ def _extract_training_flag(remark: str) -> Optional[str]:
         "持续": RawParseTrainingFlags.CONTINUOUS.value,
         "热身": RawParseTrainingFlags.WARM_UP.value,
         "放松": RawParseTrainingFlags.COOL_DOWN.value,
-        "打腿": RawParseTrainingFlags.NO_STROKE.value,
-        "单臂分解": RawParseTrainingFlags.NO_STROKE.value,
         "基础技术训练": RawParseTrainingFlags.NO_STROKE.value,
         "基础技术练习": RawParseTrainingFlags.NO_STROKE.value,
         "基础技术": RawParseTrainingFlags.NO_STROKE.value,
         "基础训练": RawParseTrainingFlags.NO_STROKE.value,
         "基础练习": RawParseTrainingFlags.NO_STROKE.value,
+        "打腿": RawParseTrainingFlags.NO_STROKE.value,
+        "单臂分解": RawParseTrainingFlags.NO_STROKE.value,
         "间歇练习": RawParseTrainingFlags.REPETITION.value,
         "技术配合游": RawParseTrainingFlags.REPETITION.value,
     }

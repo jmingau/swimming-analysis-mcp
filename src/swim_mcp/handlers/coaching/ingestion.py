@@ -14,7 +14,9 @@ from fastmcp.tools import tool
 from typing_extensions import TypedDict
 from datetime import datetime
 from swim_mcp.services.elt_service import ELTService
+from swim_mcp.services.file_confirm_service import FileConfirmService
 from swim_mcp.utils.logger import setup_logger, safe_error
+from swim_mcp.utils.pagination import create_page_token, validate_and_extract_page_token
 from . import CoachingResponse
 
 logger = setup_logger(__name__, use_stderr=True)
@@ -112,46 +114,112 @@ async def record_swim_session(
     return response
 
 
+@tool
 async def get_pending_drafts(
     ctx: Context,
+    start_date: str = None,
+    end_date: str = None,
     page_size: int = 10,
-    page_token: str = None
+    page_token: str = None,
 ) -> CoachingResponse:
     """
-    获取待确认的游泳记录草稿列表（新数据流程解析后待用户确认的记录）。
+    获取待确认的游泳记录列表（新数据流程解析后待用户确认的记录）。
     
     Args:
-        page_size: 每页返回数量，默认10，最大20
+        start_date: 起始日期，格式 "YYYY-MM-DD"，默认不限制
+        end_date: 结束日期，格式 "YYYY-MM-DD"，默认不限制
+        page_size: 每页返回数量，默认10，最大10
         page_token: 分页令牌，首次不传
-    
+
     Returns:
         CoachingResponse.data:
         - drafts: 草稿列表，每条包含：
-           - "session_id": 42,
-           - "record_date": "2026-05-06 18:37",
-           - "swimming_style": "仰泳",          # 手表识别
-           - "suggested_style": "仰泳",         # 解析服务根据分段数据推断的泳姿
-           - "style_confidence": "high",        # high/medium/low
+           - "session_id": 20260506183700,
+           - "source_type": ["FIT","JSON"],  # 数据来自文件类型
+           - "record_date": "2026-05-06 18:37:00",
+           - "swim_style": "仰泳",          # 手表识别
            - "distance_meters": 100,
            - "duration_seconds": 248.0,
            - "pool_length": "50m",
-           - "avg_heart_rate": 138,
-           - "swolf": 167,
            - "stroke_count": 88,
-           - "has_segments": true,              # 是否有分段数据
-           - "segment_strokes": ["Backstroke", "Backstroke"],  # 各分段的泳姿
-           - "is_medley_candidate": false,      # 分段中出现多种泳姿 → 可能是混合泳
-           - "is_no_stroke": false,             # stroke_count = 0 → 无划臂训练
-           - "anomaly_flags": [],
-           - "description": "习惯性仰泳，重点划手",  # 从 FIT 提取
-           - "suggested_training_type": null,   # 待大模型填充
-           - "suggested_training_plan": null,   # 待大模型填充
-           - "created_at": "2026-05-06 19:30:00"
+           - "training_flag": 放松,  # 展示解析程序识别的训练标签，供大模型分析去匹配训练类型
+           - "anomaly_flags": None,  # 展示解析程序识别的异常标签，供大模型分析去修正数据
+           - "anomaly_fixed_status": None, # 数据异常标签的修正状态，提示给大模型或者人工去修正
+           - "tss": 7,  # TSS,训练压力分数，有可能为空需要人手补充
+           - "personal_feeling": 良好, # 有可能需要大模型或者人工补充
+           - "medley_style": None,  # 需要补充的
+           - "training_type": None,   # 待大模型填充
+           - "training_plan": None,   # 待大模型填充
+           - "remark": "习惯性仰泳，重点划手",  # 备注信息
         - has_more: 是否有更多
         - next_page_token: 下一页令牌
     """
+    response = CoachingResponse(success=True, data=None, message="查询成功")
+    logger.info(
+        "get_swim_records: start=%s, end=%s, page_size=%d, page_token=%s",
+        start_date, end_date, page_size, page_token,
+    )
+    
+    # 每页大小限制
+    if page_size > 10:
+        page_size = 10
+    elif page_size < 1:
+        page_size = 10
+
+    query_params = {
+        "start_date": start_date,
+        "end_date": end_date
+    }
+
+    offset = 0
+    try:
+        if page_token:
+            is_valid, extracted_offset, _ = validate_and_extract_page_token(
+                page_token, query_params
+            )
+            if not is_valid:
+                response.success = False
+                response.message = "分页令牌无效或已过期，请重新查询"
+                logger.warning("get_pending_drafts: invalid page_token")
+                return response
+            offset = extracted_offset
+
+        confirm_service = FileConfirmService(ctx.lifespan_context.db)
+        drafts, has_more = confirm_service.get_pending_draft_sessions(
+            start_date=start_date,
+            end_date=end_date,
+            limit=page_size,
+            offset=offset
+        )
+
+        result = {
+            "drafts": drafts,
+            "has_more": has_more
+        }
+        if has_more:
+            result["next_page_token"] = create_page_token(
+                query_params,
+                offset + page_size,
+                page_size
+            )
+
+        response.data = result
+        logger.info(
+            "get_pending_drafts succeeded: drafts=%d, has_more=%s",
+            len(drafts), has_more,
+        )
+    except ValueError as e:
+        response.success = False
+        response.message = str(e)
+        logger.warning("get_pending_drafts: invalid date parameter: %s", e)
+    except Exception:
+        response.success = False
+        response.message, response.error_id = safe_error(logger, "get_pending_drafts failed", "查询失败")
+
+    return response
 
 
+@tool
 async def get_draft_detail(
     ctx: Context,
     session_id: int
@@ -168,93 +236,71 @@ async def get_draft_detail(
         - segments: 分段数据列表（如有）
         - heart_rate_zones: 心率区间分布（如有）
         - description: 手表APP的描述内容（如有，从 FIT 文件中提取）
-        - device_info: 设备信息
     """
+    response = CoachingResponse(success=True, data=None, message="查询成功")
+    logger.info("get_draft_detail: session_id=%s", session_id)
+
+    try:
+        confirm_service = FileConfirmService(ctx.lifespan_context.db)
+        detail = confirm_service.get_pending_draft_detail(str(session_id))
+        if detail is None:
+            response.success = False
+            response.message = f"草稿 {session_id} 不存在或已确认"
+            logger.warning("get_draft_detail: draft not found or not pending: %s", session_id)
+            return response
+
+        response.data = detail
+        logger.info(
+            "get_draft_detail succeeded: session_id=%s segments=%d heart_rate_zones=%d",
+            session_id,
+            len(detail["segments"]),
+            len(detail["heart_rate_zones"])
+        )
+    except Exception:
+        response.success = False
+        response.message, response.error_id = safe_error(logger, "get_draft_detail failed", "查询失败")
+
+    return response
 
 
-async def confirm_draft(
-    ctx: Context,
-    session_id: int,
-    training_type: str = None,
-    training_plan: str = None,
-    medley_style: str = None,
-    swimming_style: str = None,      # 用于修正手表识别的泳姿
-    personal_feeling: str = None,    # 用于补充更详细的感受
-    remark: str = None,              # 用于补充备注
-    skip: bool = False               # 是否跳过（删除这条草稿）
-) -> CoachingResponse:
-    """
-    确认或修正一条游泳记录草稿。
-    
-    调用此工具前必须向用户确认所有要修正的字段。
-    确认后草稿状态变为 'confirmed'，等待 ETL 同步到事实表。
-    
-    Args:
-        session_id: 草稿ID
-        training_type: 训练类型名称（如"自由泳技术间歇（阈值）"）
-        training_plan: 训练计划名称
-        medley_style: 混合泳类型名称（仅当 swimming_style 修正为"混合泳"时需要）
-        swimming_style: 修正后的泳姿（如手表识别有误）
-        personal_feeling: 补充或替换的个人感受
-        remark: 补充备注信息
-        skip: 是否跳过（true表示删除此草稿，不导入）
-    
-    Returns:
-        CoachingResponse
-    """
-
-
-async def match_training_metadata(
-    ctx: Context,
-    swimming_style: str,
-    description: str = None,
-    record_date: str = None,
-    stroke_count: int = None,
-    segment_strokes: list[str] = None,
-    is_no_stroke: bool = False,
-    anomaly_flags: list[str] = None
-) -> CoachingResponse:
-    """
-    根据草稿信息，智能匹配最可能的训练类型、训练计划和混合泳类型。
-    
-    匹配逻辑：
-    1. 从 description 中提取关键词（如"技术"、"放松"、"热身"、"打腿"）
-    2. 根据 record_date 查找当时活跃的训练计划
-    3. 根据 swimming_style 和 stroke_count 推断训练性质
-    4. 根据 segment_strokes 判断是否为混合泳
-    5. 从维度表中查询匹配的训练类型名称
-    
-    Returns:
-        CoachingResponse.data:
-        - suggested_training_type: 建议的训练类型名称（含匹配依据）
-        - suggested_training_plan: 建议的训练计划名称
-        - suggested_medley_style: 建议的混合泳类型（如有）
-        - matched_by: 匹配依据说明
-    """
-
-
+@tool
 async def confirm_drafts_batch(
     ctx: Context,
     confirmations: list[dict]
 ) -> CoachingResponse:
     """
-    批量确认草稿记录。
+    批量确认草稿记录。确认后草稿状态变为 'confirmed'，等待 ETL 同步到事实表。
     
     Args:
         confirmations: 确认列表，每条包含：
             - session_id: 草稿ID（必填）
-            - training_type: 训练类型名称
+            - training_type: 训练类型名称（如"自由泳技术间歇（阈值）"）
             - training_plan: 训练计划名称
-            - medley_style: 混合泳类型（如需）
-            - swimming_style: 修正后的泳姿（如需）
-            - personal_feeling: 补充感受
-            - remark: 补充备注
-            - skip: 是否跳过（true=不导入此条）
+            - medley_style: 混合泳类型（仅当 swim_style 修正为"混合泳"时需要）
+            - swim_style: 修正后的泳姿（如需）
+            - personal_feeling: 补充感受（如需要）
+            - tss: 补充TSS（如需要）
+            - distance_meters: 修正距离（如需要）
+            - moving_time: 修正移动时间（如需要）
+            - stroke_count: 修正划水次数（如需要）
+            - pool_length: 修正泳池长度（如需要）
+            - training_flag: 修正训练标记（如需要）
+            - segment_corrections: 分段修正列表（如需要），格式：{action: action_info}
+                - action: "merge" / "update" / "delete"
+                  - merge: 合并分段，action_info = [segment_id_group1, segment_id_group2, ...]，
+                    segment_id_group1 是一个列表，表示要合并的分段ID
+                  - update: 更新分段，action_info = {segment_id: {field1: value1, field2: value2, ...}}
+                  - delete: 删除分段，action_info = [segment_id1, segment_id2, ...] or [] == delete all segments
+            - action: 删除/更新/确认。
+                - action="delete" 仅删除草稿，不确认
+                - action="update" 更新草稿内容，但不确认
+                - action="confirm" 确认草稿，更新内容并标记为已确认
     
     Returns:
         CoachingResponse.data:
         - confirmed: 成功确认的数量
-        - skipped: 跳过的数量
+        - updated: 成功更新的数量
+        - deleted: 成功删除的数量
         - failed: 失败的数量及原因
     """
 
@@ -293,6 +339,7 @@ async def upload_draft_corrections(
     Returns:
         CoachingResponse.data:
         - confirmed: 成功确认的数量
-        - skipped: 跳过的数量
+        - updated: 成功更新的数量
+        - deleted: 成功删除的数量
         - failed: 失败的数量及原因
     """
