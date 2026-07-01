@@ -65,3 +65,6 @@ clean:
 
 init-db:
 	uv run python scripts/init_db.py
+
+api-dev:
+	uv run uvicorn src.swim_mcp.main:app --reload --host 0.0.0.0 --port 8000

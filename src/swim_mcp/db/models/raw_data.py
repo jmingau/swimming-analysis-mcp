@@ -4,7 +4,6 @@ Contains models for the raw_data schema
 """
 from sqlalchemy import (Column, String, Integer, SmallInteger, BigInteger, Enum as SQLEnum,
                         CHAR, DateTime, Float, UniqueConstraint, JSON, Index)
-from sqlalchemy.sql import func
 from datetime import datetime
 from .base import RawData
 from ..enums import (RawFileTypeEnum, ParseStatusEnum,
@@ -105,7 +104,7 @@ class RawDataSwimSession(RawData):
     record_date = Column(DateTime, nullable=False, comment='记录日期,格式：YYYY-MM-DD HH:MM:SS')
 
     # 基本训练数据
-    swim_style = Column(String(20), nullable=False, comment='泳姿名称')
+    swim_style = Column(String(20), comment='泳姿名称')
     duration_seconds = Column(Float, nullable=False, comment="泳姿时长,单位秒")
     moving_time = Column(Float, comment="运动时间,单位秒")
     rest_time = Column(Float, comment="休息时间,单位秒")
@@ -206,6 +205,30 @@ class RawDataSwimSegment(RawData):
     water_temperature_c = Column(SmallInteger, comment="水温,单位摄氏度")
 
     created_at = Column(DateTime, default=datetime.now, comment='创建时间')
+
+    @staticmethod
+    def valid_confirm_update_fields() -> set:
+        """
+        获取确认操作中可更新的字段
+        """
+        return {
+            'start_time',
+            'end_time',
+            'segment_number',
+            'segment_type',
+            'swim_style',
+            'distance_meters',
+            'duration_seconds',
+            'avg_pace_seconds_per_100m',
+            'avg_swolf',
+            'avg_heart_rate',
+            'max_heart_rate',
+            'min_heart_rate',
+            'calories_burned',
+            'stroke_rate',
+            'stroke_count',
+            'water_temperature_c'
+        }
 
 
 class RawDataHeartRateZone(RawData):

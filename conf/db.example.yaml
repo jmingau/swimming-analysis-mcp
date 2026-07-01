@@ -14,7 +14,7 @@ development:
 # Testing configuration
 testing:
   driver: sqlite
-  uri: sqlite:///:memory:
+  uri: "sqlite:///:memory:"
   schemas: null
   echo: false
 

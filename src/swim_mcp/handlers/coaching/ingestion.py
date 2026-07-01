@@ -134,13 +134,15 @@ async def get_pending_drafts(
     Returns:
         CoachingResponse.data:
         - drafts: 草稿列表，每条包含：
-           - "session_id": 20260506183700,
+           - "session_id": 20260506183700,  #草稿ID
            - "source_type": ["FIT","JSON"],  # 数据来自文件类型
            - "record_date": "2026-05-06 18:37:00",
-           - "swim_style": "仰泳",          # 手表识别
+           - "swim_style": "仰泳",          # 泳姿
            - "distance_meters": 100,
-           - "duration_seconds": 248.0,
-           - "pool_length": "50m",
+           - "duration_seconds": 248.0, # 运动时长
+           - "moving_time": 248.0,  # 移动时间
+           - "rest_time": 0.0,
+           - "pool_length": "50m",  # 泳池长度
            - "stroke_count": 88,
            - "training_flag": 放松,  # 展示解析程序识别的训练标签，供大模型分析去匹配训练类型
            - "anomaly_flags": None,  # 展示解析程序识别的异常标签，供大模型分析去修正数据
@@ -272,29 +274,24 @@ async def confirm_drafts_batch(
     批量确认草稿记录。确认后草稿状态变为 'confirmed'，等待 ETL 同步到事实表。
     
     Args:
-        confirmations: 确认列表，每条包含：
-            - session_id: 草稿ID（必填）
-            - training_type: 训练类型名称（如"自由泳技术间歇（阈值）"）
-            - training_plan: 训练计划名称
-            - medley_style: 混合泳类型（仅当 swim_style 修正为"混合泳"时需要）
-            - swim_style: 修正后的泳姿（如需）
-            - personal_feeling: 补充感受（如需要）
-            - tss: 补充TSS（如需要）
-            - distance_meters: 修正距离（如需要）
-            - moving_time: 修正移动时间（如需要）
-            - stroke_count: 修正划水次数（如需要）
-            - pool_length: 修正泳池长度（如需要）
-            - training_flag: 修正训练标记（如需要）
-            - segment_corrections: 分段修正列表（如需要），格式：{action: action_info}
-                - action: "merge" / "update" / "delete"
-                  - merge: 合并分段，action_info = [segment_id_group1, segment_id_group2, ...]，
-                    segment_id_group1 是一个列表，表示要合并的分段ID
-                  - update: 更新分段，action_info = {segment_id: {field1: value1, field2: value2, ...}}
-                  - delete: 删除分段，action_info = [segment_id1, segment_id2, ...] or [] == delete all segments
-            - action: 删除/更新/确认。
-                - action="delete" 仅删除草稿，不确认
-                - action="update" 更新草稿内容，但不确认
-                - action="confirm" 确认草稿，更新内容并标记为已确认
+    confirmations: 确认列表，每条包含：
+        - session_id: int    # 草稿ID（必填，从 get_pending_drafts 获取）
+        - training_type: str|None  # 训练类型名称
+        - training_plan: str|None  # 训练计划名称
+        - medley_style: str|None   # 混合泳类型（仅当 swim_style 为"混合泳"时需提供）
+        - swim_style: str|None     # 修正后的泳姿
+        - personal_feeling: str|None  # 补充主观感受
+        - tss: int|None            # 补充训练压力分数
+        - distance_meters: int|None  # 修正距离（单位：米）
+        - moving_time: float|None  # 修正移动时间（单位：秒，如 150.5，禁止使用 "分'秒" 格式）
+        - stroke_count: int|None   # 修正划水次数
+        - pool_length: str|None    # 修正泳池长度（必须为 "25m" 或 "50m"）
+        - training_flag: str|None  # 修正训练标记（如"持续游"、"无划臂练习"等）
+        - segment_corrections: dict|None  # 分段修正项
+            - merge: 合并分段，动作信息 = [[id1,id2], [id3,id4]]
+            - update: 更新分段，动作信息 = {id: {field: value}}
+            - delete: 删除分段，动作信息 = [id1, id2] 或 [] # 注意：`[]` 表示删除所有分段
+        - action: str  # 必须为 "delete"（删除）、"update"（仅更新）或 "confirm"（确认并写入）
     
     Returns:
         CoachingResponse.data:
@@ -303,43 +300,22 @@ async def confirm_drafts_batch(
         - deleted: 成功删除的数量
         - failed: 失败的数量及原因
     """
+    response = CoachingResponse(success=True, data=None, message="操作完成")
+    logger.info("confirm_drafts_batch: confirmations=%d", len(confirmations or []))
 
+    try:
+        confirm_service = FileConfirmService(ctx.lifespan_context.db)
+        result = confirm_service.batch_confirm_drafts(confirmations)
+        response.data = result
+        logger.info(
+            "confirm_drafts_batch succeeded: confirmed=%d updated=%d deleted=%d failed=%d",
+            result.get("confirmed", 0),
+            result.get("updated", 0),
+            result.get("deleted", 0),
+            len(result.get("failed", [])),
+        )
+    except Exception:
+        response.success = False
+        response.message, response.error_id = safe_error(logger, "confirm_drafts_batch failed", "批量确认失败")
 
-async def generate_draft_template(
-    ctx: Context,
-    session_ids: list[int] = None,   # 指定草稿ID，默认所有待确认
-    format: str = "csv"              # csv / json
-) -> CoachingResponse:
-    """
-    生成待确认草稿的批量修正模板文件（CSV/JSON格式）。
-    
-    适用场景：
-    - 草稿数量较多（>5条）
-    - 用户希望离线修正后再上传确认
-    - 存在异常标记需要仔细处理
-    
-    Returns:
-        CoachingResponse.data:
-        - template_content: 模板文件内容（CSV文本或JSON）
-        - total_count: 草稿总数
-        - anomaly_count: 含异常标记的草稿数
-    """
-
-
-async def upload_draft_corrections(
-    ctx: Context,
-    corrections: list[dict]          # 修正后的记录列表
-) -> CoachingResponse:
-    """
-    上传修正后的草稿确认数据（批量模式）。
-    
-    Args:
-        corrections: 修正后的确认列表，格式与 confirm_drafts_batch 相同
-    
-    Returns:
-        CoachingResponse.data:
-        - confirmed: 成功确认的数量
-        - updated: 成功更新的数量
-        - deleted: 成功删除的数量
-        - failed: 失败的数量及原因
-    """
+    return response

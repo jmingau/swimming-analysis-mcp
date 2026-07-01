@@ -65,6 +65,7 @@ class FileParseService:
 
     def __init__(self, config: FileParseServiceConfig):
         self._config = config
+        self._plan_cache: Dict[str, str] = {}  # 训练计划缓存，避免重复查询数据库，格式：{record_date: plan_name,...}
 
     def process(self, start_date: str=None, end_date: str=None) -> dict:
         """执行文件解析服务。
@@ -113,8 +114,6 @@ class FileParseService:
 
             # ── 3. 合并同日期的 FIT + JSON ─────────────────────────────────
             merged_results = self.merge_parse_result(parse_result)
-            #print(merged_results.swim_sessions)
-            #exit(0)
             total_merged = len(merged_results.session_ids)
             logger.info("Merged into %d session record(s)", total_merged)
 
@@ -280,10 +279,6 @@ class FileParseService:
             #做错误编程修复
             swim_session, swim_segments = self._fix_anomaly_datas(swim_session, swim_segments, swim_events)
 
-            swim_session['medley_style'] = None
-            swim_session['training_type'] = None
-            swim_session['training_plan'] = self._get_swim_plan(record_date)
-
             merged_results.session_ids.add(swim_session['session_id'])
             merged_results.file_ids[swim_session['session_id']] = set(swim_session['file_id'])
             merged_results.swim_sessions[swim_session['session_id']] = swim_session
@@ -344,9 +339,15 @@ class FileParseService:
             'anomaly_flags': (_merge, {}),
             'anomaly_fixed_status': _merge_anomaly_fixed_status,
         }
-        swim_session = {}
+        swim_session = {
+            'medley_style': None,
+            'training_type': None
+        }
         for field, extractor in session_map.items():
             swim_session[field] = _call_extractor(data_source, field, extractor)
+        # 查询训练计划表，获取训练计划信息
+        swim_session['training_plan'] = self._get_swim_plan(swim_session["record_date"])
+
         # 合并后再根据remark字段信息进行一轮泳姿和个人感觉信息提取，以及错误信息提取
         training_flag, swim_style, personal_feeling = _extract_swim_training_style_feeling(swim_session.get('remark'))
         remark_anomaly_flags = _extract_anomaly_flags(swim_session.get('remark'))
@@ -592,6 +593,9 @@ class FileParseService:
         """
         try:
             _dt = pd.to_datetime(record_date).date()
+            plan_cache_key = _dt.strftime("%Y-%m-%d")
+            if plan_cache_key in self._plan_cache:
+                return self._plan_cache[plan_cache_key]
             plan = None
             with self._config.db_manager.read_session() as session:
                 plan = session.query(DimTrainingPlans).filter(
@@ -600,7 +604,13 @@ class FileParseService:
                 ).order_by(
                     DimTrainingPlans.start_date.desc()
                 ).first()
-                return plan.training_plan_name if plan else None
+                if plan:
+                    self._plan_cache[plan_cache_key] = plan.training_plan_name
+                    return plan.training_plan_name
+                else:
+                    # 查询没有结果代表这个日期是没有计划的
+                    self._plan_cache[plan_cache_key] = None
+                    return None
         except Exception:
             logger.warning(
                 "[%s] Failed to query training plan for date=%s",
@@ -1200,7 +1210,6 @@ def _fix_anomaly_no_stroke(swim_session: dict, swim_segment: list[dict],
         session_data['anomaly_fixed_status'][anomaly_flag]['segment'] = True
 
     return session_data, segment_df.replace({np.nan: None, pd.NaT: None}).to_dict(orient='records')
-
 
 
 def _determine_equal_no_stroke_counts(
