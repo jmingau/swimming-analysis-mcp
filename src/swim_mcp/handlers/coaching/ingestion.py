@@ -290,6 +290,7 @@ async def confirm_drafts_batch(
         - segment_corrections: dict|None  # 分段修正项
             - merge: 合并分段，动作信息 = [[id1,id2], [id3,id4]]
             - update: 更新分段，动作信息 = {id: {field: value}}
+            - add: 新增分段，动作信息 = [{field: value,...},]
             - delete: 删除分段，动作信息 = [id1, id2] 或 [] # 注意：`[]` 表示删除所有分段
         - action: str  # 必须为 "delete"（删除）、"update"（仅更新）或 "confirm"（确认并写入）
     

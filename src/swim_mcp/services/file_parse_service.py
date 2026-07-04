@@ -1096,7 +1096,7 @@ def _fix_anomaly_no_stroke(swim_session: dict, swim_segment: list[dict],
         idle_count = idle_lap_mask.sum()
 
         # ── 判断是否实际为相等（多出一个零时长方段视为相等）──
-        equal_counts, actual_group = _determine_equal_no_stroke_counts(
+        equal_counts, actual_group = determine_equal_no_stroke_counts(
             swim_session, segment_df, active_lap_mask, active_count, idle_count,
         )
 
@@ -1166,7 +1166,8 @@ def _fix_anomaly_no_stroke(swim_session: dict, swim_segment: list[dict],
         if equal_counts and active_count > idle_count:
             real_active = active_lap_mask.copy()
             real_active_idx = segment_df[real_active].index
-            real_active[real_active_idx[-1]] = False
+            segment_df.drop(real_active_idx[-1], inplace=True)
+            del real_active[real_active_idx[-1]]
             active_len = idle_count
         else:
             real_active = active_lap_mask
@@ -1212,7 +1213,7 @@ def _fix_anomaly_no_stroke(swim_session: dict, swim_segment: list[dict],
     return session_data, segment_df.replace({np.nan: None, pd.NaT: None}).to_dict(orient='records')
 
 
-def _determine_equal_no_stroke_counts(
+def determine_equal_no_stroke_counts(
     swim_session: dict,
     segment_df: pd.DataFrame,
     active_lap_mask,

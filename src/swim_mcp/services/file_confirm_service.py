@@ -3,15 +3,18 @@ src/swim_mcp/services/file_confirm_service.py
 
 文件确认服务（File Confirm Service）
 
-1. 读取“待确认”的文件解析数据
+1. 读取"待确认"的文件解析数据
 2. 更新确认/纠正/补充的解析数据表
 3. 更新文件及解析数据表的数据状态
 """
 from sqlalchemy import select, update, delete
+from sqlalchemy.orm import Session
 from datetime import datetime, time
+import pandas as pd
+import numpy as np
 
 from ..db.engine import DatabaseManager
-from ..db.enums import ConfirmStatusEnum, ParseStatusEnum
+from ..db.enums import ConfirmStatusEnum, ParseStatusEnum, SegmentTypeEnum, RawSegmentWindowTypeEnum
 from ..db.models import (RawDataFileMetadata, RawDataSwimSession, RawDataSwimSample,
                          RawDataHeartRateZone, RawDataSwimSegment, RawDataSwimEvent)
 from ..utils.metric_calculate import (
@@ -21,6 +24,8 @@ from ..utils.metric_calculate import (
     get_avg_swolf,
     get_weighted_avg_heart_rate,
 )
+from ..db.utils import get_upsert_stmt
+from .file_parse_service import determine_equal_no_stroke_counts
 
 
 class FileConfirmService:
@@ -164,9 +169,9 @@ class FileConfirmService:
         Args:
             confirmations: 每条包含 session_id、action、可选的 session 字段和 segment_corrections
             action: 确认动作，可选值：
-                - confirm: 确认（更新及更改状态为“已确认”）
+                - confirm: 确认（更新及更改状态为"已确认"）
                 - update: 更新（只更新，不更改状态）
-                - delete: 删除（软删除，只更改状态为“拒绝”）
+                - delete: 删除（软删除，只更改状态为"拒绝"）
             可选 session字段中会派生出其他需要更新内容：
                 - pool_length: 泳池长度，会派生出更新会话距离，池长单圏的距离和配速
                 - distance_meters: 距离，会派生出更新会话的配速、划距和SWOLF
@@ -202,8 +207,8 @@ class FileConfirmService:
                     raw_session = db_session.get(RawDataSwimSession, str(session_id))
                     if not raw_session or raw_session.confirm_status != ConfirmStatusEnum.PENDING:
                         raise ValueError(f"草稿 {session_id} 不存在或不处于待确认状态")
+                    # -- 2. 删除处理 ──────────────────────────────
                     if action == "delete":
-                        # 软删除
                         raw_session.confirm_status = ConfirmStatusEnum.REJECTED
                         raw_session.confirmed_at = datetime.now()
                         self._update_file_metadata_status(
@@ -214,19 +219,22 @@ class FileConfirmService:
                         result["deleted"] += 1
                         continue
 
-                    has_segment_changes = self._apply_segment_corrections(
+                    # ── 3. 非删除动作处理 ──────────────────────────────
+                    # 格式处理参数confirmation，针对可能派生出来的字段
+                    expand_confirmation = self._normalize_confirmation(db_session, raw_session, item)
+                    explicit_updates = self._extract_session_updates(expand_confirmation)
+                    if explicit_updates:
+                        # 仅对允许字段进行更新
+                        self._apply_session_updates(raw_session, explicit_updates)
+
+                    # ── 4. 分段处理：收集-合并-一次性提交 ────────────
+                    self._apply_segment_corrections_batched(
                         db_session,
                         str(session_id),
-                        item.get("segment_corrections"),
+                        expand_confirmation.get("segment_corrections")
                     )
 
-                    explicit_updates = self._extract_session_updates(item)
-                    if explicit_updates:
-                        self._apply_session_updates(raw_session, explicit_updates)
-                        relevant_updates = self._should_recompute_session_derived_fields(explicit_updates)
-                        if relevant_updates:
-                            self._recompute_session_derived_fields(raw_session)
-
+                    # ── 5. 最终状态 ──────────────────────────────────
                     if action == "confirm":
                         raw_session.confirm_status = ConfirmStatusEnum.CONFIRMED
                         raw_session.confirmed_at = datetime.now()
@@ -239,7 +247,6 @@ class FileConfirmService:
                     else:
                         result["updated"] += 1
 
-                # commit happens when context exits
             except Exception as exc:
                 result["failed"].append({
                     "session_id": session_id,
@@ -259,8 +266,39 @@ class FileConfirmService:
         if action in {"confirm", "确认"}:
             return "confirm"
         raise ValueError(f"未知的 action 类型：{action_value}")
+    
+    def _normalize_confirmation(self, db_session: Session, raw_session: RawDataSwimSession, item: dict) -> dict:
+        """
+        格式处理参数confirmation，针对可能派生出来的字段
+        """
+        # 处理分段修正选项，以及连带做验证（如果存在的话）
+        segment_corrections = self._normalize_segment_corrections(item.get("segment_corrections"))
+        if segment_corrections:
+            _corrected_segment_ids = segment_corrections.get("segment_ids")
+            raw_segments = self._load_segments(db_session, raw_session.session_id)
+            _tmp_segment_ids = _corrected_segment_ids & {int(seg.get('segment_id')) for seg in raw_segments}
+            if _tmp_segment_ids != _corrected_segment_ids:
+                raise ValueError(f"分段修正选项中指定的分段 ID 不属于当前会话 `{raw_session.session_id}`：{_corrected_segment_ids - _tmp_segment_ids}")
+            segment_corrections['raw_segments'] = raw_segments
+        item["segment_corrections"] = segment_corrections
+
+        if not self._should_recompute_session_derived_fields(item):
+            return item
+    
+        # 按优先级顺序逐一触发，格式: (扩展修正选项函数,)
+        prio_chain = (_expand_confirmation_by_pool_length, 
+                      _expand_confirmation_by_swim_style, 
+                      _expand_confirmation_by_metric)
+        _confirmation = item.copy()
+        for pri in prio_chain:
+            pri(db_session, raw_session, _confirmation)
+
+        return _confirmation
 
     def _extract_session_updates(self, item: dict) -> dict:
+        """
+        提取 session 更新
+        """
         allowed_fields = {
             "training_type", "training_plan", "medley_style", "swim_style",
             "personal_feeling", "tss", "distance_meters", "moving_time",
@@ -276,12 +314,18 @@ class FileConfirmService:
         return updates
 
     def _apply_session_updates(self, raw_session: RawDataSwimSession, updates: dict) -> None:
+        """
+        应用 session 更新
+        """
         for key, value in updates.items():
             setattr(raw_session, key, value)
 
-    def _should_recompute_session_derived_fields(self, explicit_updates: dict) -> dict:
+    def _should_recompute_session_derived_fields(self, explicit_updates: dict) -> bool:
+        """
+        判断是否需要重新计算 session 的派生字段
+        """
         if not explicit_updates:
-            return None
+            return False
         relevant_keys = {
             "distance_meters",
             "moving_time",
@@ -289,7 +333,7 @@ class FileConfirmService:
             "pool_length",
             "swim_style"
         }
-        return {k: explicit_updates.get(k) for k in relevant_keys if k in explicit_updates}
+        return bool(relevant_keys & set(explicit_updates.keys()))
 
     def _parse_datetime(self, value):
         if value is None:
@@ -306,88 +350,112 @@ class FileConfirmService:
                 raise ValueError(f"无法解析日期时间字段: {text}")
 
     def _load_segments(self, db_session, session_id: str, ids: list=[]) -> list[dict]:
-        segments = []
-        conditions = [RawDataSwimSegment.session_id == session_id]
-        if ids:
-            conditions.append(RawDataSwimSegment.id.in_(ids))
-        query_result = db_session.execute(
-            select(RawDataSwimSegment).where(*conditions)
-        ).scalars().all()
-        for r in query_result:
-            segments.append(r.to_dict(time_format=None))
-        return segments
+        return _load_segments(db_session, session_id, ids)
 
-    def _apply_segment_corrections(
+    def _apply_segment_corrections_batched(
         self,
         db_session,
         session_id: str,
         corrections: dict | None,
-    ) -> bool:
-        normalized = self._normalize_segment_corrections(corrections)
+    ) -> None:
+        """将分段的更新、合并、删除操作先收集成最终结果，再一次性提交。
+
+        处理顺序：先收集 merge（产生合并结果 + 待删 ID），再收集 delete，
+        最后合并所有 update / merge_result / delete，在一次 DB session 内执行。
+        """
+        normalized = corrections
         if not normalized:
-            return False
-        
-        # 校验是否存在不属于会话的分段ID
-        self._validate_correction_segment_ids(db_session, session_id, normalized.get('segment_ids'))
-        
-        # 按动作优化处理：更新 > 合并 > 删除
-        update_correction = 'update' in normalized
-        if update_correction:
-            # update segments
-            self._update_segments(db_session, session_id, normalized.get("update"))
+            return
 
-        merge_correction = 'merge' in normalized
-        if merge_correction:
-            self._merge_segments(db_session, session_id, normalized.get("merge"))
+        collected_updates: dict[int, dict] = {}        # segment_id → update_values
+        collected_deletes: set[int] = set()
+        collected_adds: list[dict] = []
 
-        delete_correction = "delete" in normalized
-        if delete_correction:
-            ids = self._extract_segment_ids(normalized.get("delete"))
-            self._delete_segments(db_session, session_id, ids)
+        # ── 2. 收集 update ──────────────────────────────────────────
+        if 'update' in normalized:
+            for seg_id, data in normalized['update'].items():
+                seg_id = int(seg_id)
+                update_values = {
+                    k: self._parse_datetime(v) if k in {'start_time', 'end_time'} else v
+                    for k, v in data.items()
+                }
+                collected_updates.setdefault(seg_id, {}).update(update_values)
 
-        return bool(update_correction or merge_correction or delete_correction)
+        # ── 3. 收集 merge（返回合并结果 + 被删的其他 ID）───────────
+        if 'merge' in normalized:
+            merge_groups = normalized['merge']
+            raw_segments = normalized.get('raw_segments')
+            if not raw_segments:
+                raw_segments = self._load_segments(db_session, session_id)
+            merge_updates, merge_deletes = self._collect_merge_results(
+                merge_groups, raw_segments
+            )
+            for seg_id, values in merge_updates.items():
+                seg_id = int(seg_id)
+                if seg_id in collected_updates and 'swim_style' in collected_updates[seg_id]:
+                    values['swim_style'] = collected_updates[seg_id]['swim_style']
+                collected_updates.setdefault(seg_id, {}).update(values)
+            collected_deletes |= merge_deletes
 
-    def _normalize_segment_corrections(self, corrections):
+        # ── 4. 收集 delete ─────────────────────────────────────────
+        if 'delete' in normalized:
+            ids = self._extract_segment_ids(normalized['delete'])
+            collected_deletes |= set(ids)
+
+        # -- 5. 收集 add ──────────────────────────────────────────────
+        if 'add' in normalized:
+            for _new in normalized['add']:
+                if 'segment_id' in _new:
+                    del _new['segment_id']
+                _new['file_id'] = [0]
+                _new['source_type'] = ['MANUAL']
+                _new = {
+                    k: self._parse_datetime(v) if k in {'start_time', 'end_time'} else v
+                    for k, v in _new.items()
+                }
+                collected_adds.append(_new)
+
+        # ── 6. 一次性执行 ─────────────────────────────────────────
+        if collected_updates:
+            self._batch_update_segments(db_session, session_id, collected_updates)
+        if collected_deletes:
+            self._delete_segments(db_session, session_id, list(collected_deletes))
+        if collected_adds:
+            self._insert_segments(db_session, collected_adds)
+
+    def _normalize_segment_corrections(self, corrections) -> dict:
+        """
+        规范化 segment_corrections 的格式，确保其为字典，并检查每个动作的合法性。
+        规范化后的字典结构：
+        {
+            'segment_ids': set(),  # 所有涉及的 segment_id 集合
+        }
+        其中 'merge', 'update', 'delete', 'add' 的值分别为对应的操作信息。
+        """
         if not corrections:
             return {}
         if not isinstance(corrections, dict):
-            raise ValueError(
-                "segment_corrections must be a dict like {merge: action_info}, {update: action_info}, or {delete: action_info}"
-            )
-
-        normalized_corrections = {
-            'segment_ids': set(),
+            raise ValueError("segment_corrections 必须为字典")
+        
+        normalized = {'segment_ids': set()}
+        handlers = {
+            'merge': _check_segment_merge_info,
+            'update': _check_segment_update_info,
+            'delete': _check_segment_delete_info,
+            'add': _check_segment_add_info,
         }
-        format_checkers = {
-            "update": _check_segment_update_info,
-            "merge": _check_segment_merge_info,
-            "delete": _check_segment_delete_info
-        }
-        have_action = False
+        
         for action, action_info in corrections.items():
-            action = str(action).strip().lower()  
-            if action in format_checkers:
-                normalized_corrections['segment_ids'].update(format_checkers[action](action_info))
-                normalized_corrections[action] = action_info
-                have_action = True
-        if not have_action:
-            raise ValueError(
-                "segment_corrections just support actions: merge/update/delete"
-            )
-
-        return normalized_corrections
-    
-    def _validate_correction_segment_ids(self, db_session, session_id: str, ids: list[int]) -> None:
-        """
-        验证修改的 segment_ids是否存在不属于指定的session
-        """
-        stmt = select(RawDataSwimSegment.segment_id).where(
-            RawDataSwimSegment.session_id == session_id,
-            RawDataSwimSegment.segment_id.in_(ids)
-        )
-        query_result = db_session.execute(stmt).scalars().all()
-        if len(query_result) != len(ids):
-            raise ValueError(f"在分段修正项中输入的分段ID中存在不属于会话`{session_id}`，请重新输入！")
+            action_key = action.strip().lower()
+            if action_key not in handlers:
+                raise ValueError(f"segment_corrections 不支持的动作：{action}")
+            
+            ids = handlers[action_key](action_info)
+            if ids:
+                normalized['segment_ids'].update(ids)
+            normalized[action_key] = action_info
+        
+        return normalized
 
     def _extract_segment_ids(self, ids):
         if ids is None:
@@ -415,77 +483,95 @@ class FileConfirmService:
         )
         db_session.execute(stmt)
 
-    def _update_segments(self, db_session, session_id: str, updates: dict) -> None:
-        """
-        更新分段信息，已经过验证格式再执行
-        """     
-        valid_fields = RawDataSwimSegment.valid_confirm_update_fields()
-        for segment_id, data in updates.items():
-            update_values = {
-                key: self._parse_datetime(value) if key in {"start_time", "end_time"} else value
-                for key, value in data.items()
-                if key in valid_fields
-            }
-            if not update_values:
-                continue
+    def _batch_update_segments(
+        self, db_session, session_id: str, collected_updates: dict[int, dict],
+    ) -> None:
+        """批量执行分段更新（一次性收集所有 update 后统一提交）。"""
+        for seg_id, values in collected_updates.items():
             stmt = (
                 update(RawDataSwimSegment)
                 .where(
                     RawDataSwimSegment.session_id == session_id,
-                    RawDataSwimSegment.segment_id == int(segment_id)
+                    RawDataSwimSegment.segment_id == seg_id,
                 )
-                .values(**update_values)
+                .values(**values)
             )
             db_session.execute(stmt)
 
-    def _merge_segments(self, db_session, session_id: str, groups: list) -> None:
+    def _collect_merge_results(
+        self, groups: list, raw_segments: list[dict]
+    ) -> tuple[dict[int, dict], set[int]]:
+        """收集合并操作的结果（不执行 DB 写入）。
+
+        Returns:
+            (seg_id → merged_values, ids_to_delete)
+        """
+        updates: dict[int, dict] = {}
+        deletes: set[int] = set()
         if not groups:
-            return
+            return updates, deletes
 
         group_segments_ids = self._extract_segment_ids(groups)
-        existing_segments = self._load_segments(db_session, session_id, group_segments_ids)
-        if not existing_segments:
-            return
-
-        segment_by_id = {seg["segment_id"]: seg for seg in existing_segments}
+        segment_by_id = {seg["segment_id"]: seg for seg in raw_segments if seg["segment_id"] in group_segments_ids}
+        if not segment_by_id:
+            return updates, deletes
+        
         for group in groups:
             valid_ids = [sid for sid in group if sid in segment_by_id]
             if len(valid_ids) < 2:
                 continue
             source_rows = [segment_by_id[sid] for sid in valid_ids]
             merged = self._combine_segment_rows(source_rows)
-
-            # Keep the first segment_id as the merged segment id
-            first_id = int(valid_ids[0])
-            update_values = {
-                key: value
-                for key, value in merged.items()
-                if key not in {"segment_id", "session_id"}
+            merged_values = {
+                k: v for k, v in merged.items()
+                if k not in {"segment_id", "session_id"}
             }
-            stmt = (
-                update(RawDataSwimSegment)
-                .where(
-                    RawDataSwimSegment.session_id == session_id,
-                    RawDataSwimSegment.segment_id == first_id)
-                .values(**update_values)
-            )
-            db_session.execute(stmt)
+            updates[int(valid_ids[0])] = merged_values
+            deletes |= {int(sid) for sid in valid_ids[1:]}
 
-            # Delete the other merged segments
-            other_ids = [sid for sid in valid_ids if int(sid) != first_id]
-            if other_ids:
-                self._delete_segments(db_session, session_id, other_ids)
+        return updates, deletes
 
     def _combine_segment_rows(self, rows: list[dict]) -> dict:
-        rows = sorted(rows, key=lambda r: r.get("start_time") or datetime.min)
+        """
+        合并多个分段数据行，计算合并后的指标。
+        距离不变，SWOLF直接加，时间直接加，平均心率加权加，划频要重算。
+         - SWOLF直接加，时间直接加，平均心率加权加，划频要重算。
+         - 分段用时 = 各分段用时之和
+         - 分段划频 = ((分段总SWOLF/分段总用时) -1) x 60
+         - 合并后的SWOLF = 各段SWOLF之和
+         - 平均心率（时间加权）= ∑(各段心率x各段用时) / ∑(各段用时)
+         - 配速 = (∑(各段时间) / 单圈距离) × 100
+        """
+        rows = sorted(rows, key=lambda r: r.get("start_time") or r.get("segment_number"))
         first = rows[0]
         last = rows[-1]
-        merged_distance = next((row.get("distance_meters") for row in rows if row.get("distance_meters") is not None), None)
-        total_duration = sum((row.get("duration_seconds") or 0) for row in rows)
+        merged_distance = 0
+        total_duration = 0
+        avg_swolf = 0
+        calories_burned = 0
+        stroke_count = 0
+        heart_rates = []
+        durations = []
+        file_id = set()
+        source_type = set()
+        for row in rows:
+            file_id |= set(row.get("file_id", []))
+            source_type |= set(row.get("source_type", []))
+            total_duration += row.get("duration_seconds", 0)
+            avg_swolf += row.get("avg_swolf", 0)
+            calories_burned += row.get("calories_burned", 0)
+            stroke_count += row.get("stroke_count", 0)
+            if row.get("avg_heart_rate") is not None:
+                heart_rates.append(row.get("avg_heart_rate", 0))
+                durations.append(row.get("duration_seconds", 0))
+            if row.get("distance_meters") is not None:
+                _distance = row.get("distance_meters")
+                merged_distance = _distance if _distance > merged_distance else merged_distance
+        total_duration = round(total_duration, 2)
         merged = {
             "session_id": first["session_id"],
-            "file_id": sorted({fid for row in rows for fid in (row.get("file_id") or [])}),
-            "source_type": sorted({stype for row in rows for stype in (row.get("source_type") or [])}),
+            "file_id": list(file_id),
+            "source_type": list(source_type),
             "window_type": first.get("window_type"),
             "segment_type": first.get("segment_type"),
             "start_time": first.get("start_time"),
@@ -494,36 +580,28 @@ class FileConfirmService:
             "segment_number": first.get("segment_number") or 1,
             "swim_style": first.get("swim_style"),
             "distance_meters": merged_distance,
-            "duration_seconds": round(total_duration, 2) if total_duration else None,
-            "avg_pace_seconds_per_100m": None,
-            "avg_swolf": None,
+            "duration_seconds": total_duration,
+            "avg_pace_seconds_per_100m": get_avg_pace_per_100m(total_duration, merged_distance) or 0,
+            "avg_swolf": avg_swolf,
             "avg_heart_rate": None,
             "max_heart_rate": None,
             "min_heart_rate": None,
-            "calories_burned": sum((row.get("calories_burned") or 0) for row in rows) or None,
-            "stroke_rate": None,
-            "stroke_count": sum((row.get("stroke_count") or 0) for row in rows) or None,
+            "calories_burned": calories_burned,
+            "stroke_rate": get_avg_stroke_rate(stroke_count, total_duration) or 0,
+            "stroke_count": stroke_count,
             "water_temperature_c": first.get("water_temperature_c"),
         }
 
-        if merged_distance and total_duration:
-            merged["avg_pace_seconds_per_100m"] = round(total_duration / (merged_distance / 100), 2)
-        if merged["stroke_count"] and total_duration:
-            merged["stroke_rate"] = int(round(merged["stroke_count"] / (total_duration / 60)))
-
-        heart_rates = [row.get("avg_heart_rate") for row in rows if row.get("avg_heart_rate") is not None]
         if heart_rates:
-            durations = [(row.get("duration_seconds") or 0) for row in rows if row.get("avg_heart_rate") is not None]
             merged["avg_heart_rate"] = get_weighted_avg_heart_rate(heart_rates, durations)
-            merged["max_heart_rate"] = max(hr for hr in heart_rates if hr is not None)
-            merged["min_heart_rate"] = min(hr for hr in heart_rates if hr is not None)
+            merged["max_heart_rate"] = max(heart_rates)
+            merged["min_heart_rate"] = min(heart_rates)
 
         return merged
 
     def _insert_segments(self, db_session, segments: list[dict]) -> None:
-        for segment in segments:
-            stmt = RawDataSwimSegment.__table__.insert().values(segment)
-            db_session.execute(stmt)
+        stmt = get_upsert_stmt(db_session, segments, RawDataSwimSegment)
+        db_session.execute(stmt)
 
     def _reset_segment_numbers(self, db_session, session_id: str) -> None:
         """
@@ -545,57 +623,6 @@ class FileConfirmService:
                 )
                 db_session.execute(stmt)
 
-    def _recompute_session_derived_fields(
-        self,
-        raw_session: RawDataSwimSession,
-        relevant_updates: dict,
-    ) -> None:
-        # 涉及重新计算的字段，及其计算方式（按设置排序执行），执行顺序好重要
-        relevant_recomputers = {
-            "pool_length": _recomputer_by_pool_length,
-            "distance_meters": _recomputer_by_distance_meters,
-            "swim_style": _recomputer_by_swim_style,
-            "moving_time": _recomputer_by_moving_time,
-            "stroke_count": _recomputer_by_stroke_count,
-        }
-        for field, recomputer in relevant_recomputers.items():
-            if field in relevant_updates:
-                recomputer(raw_session, relevant_updates)
-        distance_meters = raw_session.distance_meters or 0
-        moving_time = raw_session.moving_time or 0
-        stroke_count = raw_session.stroke_count or 0
-
-        if moving_time > 0 and distance_meters > 0:
-            raw_session.avg_pace_seconds_per_100m = get_avg_pace_per_100m(moving_time, distance_meters)
-        else:
-            raw_session.avg_pace_seconds_per_100m = None
-
-        if moving_time > 0 and stroke_count > 0:
-            raw_session.stroke_rate = get_avg_stroke_rate(stroke_count, moving_time)
-        else:
-            raw_session.stroke_rate = None
-
-        if stroke_count > 0 and distance_meters > 0:
-            raw_session.stroke_distance_cm = get_avg_stroke_distance_cm(distance_meters, stroke_count)
-        else:
-            raw_session.stroke_distance_cm = None
-
-        if distance_meters > 0 and moving_time > 0 and raw_session.pool_length:
-            try:
-                pool_length_raw = raw_session.pool_length.value if hasattr(raw_session.pool_length, 'value') else raw_session.pool_length
-                pool_length_value = int(str(pool_length_raw).replace("m", ""))
-            except (TypeError, ValueError):
-                pool_length_value = 0
-            if pool_length_value > 0:
-                lap_count = distance_meters / pool_length_value
-                raw_session.avg_swolf = get_avg_swolf(stroke_count, moving_time, lap_count)
-            else:
-                raw_session.avg_swolf = None
-        else:
-            raw_session.avg_swolf = None
-
-        if raw_session.duration_seconds is not None and raw_session.moving_time is not None:
-            raw_session.rest_time = round(raw_session.duration_seconds - raw_session.moving_time, 2)
 
     def _delete_draft(self, db_session, session_id: str) -> None:
         self._delete_segments(db_session, session_id, [])
@@ -634,6 +661,18 @@ class FileConfirmService:
 
 
 # ---- Helpers ----
+def _load_segments(db_session, session_id: str, ids: list=[]) -> list[dict]:
+        segments = []
+        conditions = [RawDataSwimSegment.session_id == session_id]
+        if ids:
+            conditions.append(RawDataSwimSegment.id.in_(ids))
+        query_result = db_session.execute(
+            select(RawDataSwimSegment).where(*conditions)
+        ).scalars().all()
+        for r in query_result:
+            segments.append(r.to_dict(time_format=None))
+        return segments
+
 def _check_segment_update_info(update_info: dict) -> set:
     """
     检查分段更新信息的格式
@@ -650,15 +689,50 @@ def _check_segment_update_info(update_info: dict) -> set:
         raise ValueError("segment_corrections.update 必须为 segment_id -> 字段映射的字典")
     valid_fields = RawDataSwimSegment.valid_confirm_update_fields()
     segment_ids = set()
+    normalize = {}
     for segment_id, fields in update_info.items():
+        try:
+            seg_id = _normalize_segment_id(segment_id)
+        except ValueError as e:
+            raise ValueError(f"segment_corrections.update 的键无效：{e}")
+        
         if not isinstance(fields, dict):
             raise ValueError(f"segment_corrections.update 的字段映射必须是字典，但实际为：{fields}")
         for field in fields:
             if field not in valid_fields:
                 raise ValueError(f"segment_corrections.update 的字段映射中包含无效字段：{field}")
-        segment_ids.add(segment_id)
+        normalize[seg_id] = fields
+        segment_ids.add(seg_id)
+    update_info.clear()
+    update_info.update(normalize)
 
     return segment_ids
+
+
+def _check_segment_add_info(add_info: list) -> set:
+    """
+    检查分段添加信息的格式
+
+    Args:
+        add_info: 分段添加信息
+    
+    Raises:
+        ValueError: 分段添加信息格式错误
+    """
+    if not add_info:
+        return set()
+    
+    if not isinstance(add_info, list):
+        raise ValueError("segment_corrections.add 必须为 segment 的列表")
+    valid_fields = RawDataSwimSegment.valid_confirm_add_fields()
+    for segment in add_info:
+        if not isinstance(segment, dict):
+            raise ValueError("segment_corrections.add 的 segment 必须为字典")
+        _fields_in_segment = set(segment.keys())
+        if valid_fields != _fields_in_segment:
+            raise ValueError(f"segment_corrections.add 的 segment 字段映射中缺失必要字段：{valid_fields - _fields_in_segment}")
+            
+    return set()
             
 
 def _check_segment_delete_info(delete_info: list) -> set:
@@ -676,11 +750,16 @@ def _check_segment_delete_info(delete_info: list) -> set:
     
     if not isinstance(delete_info, list):
         raise ValueError("segment_corrections.delete 必须为 segment_id 的列表")
+    
     segment_ids = set()
     for segment_id in delete_info:
-        if not isinstance(segment_id, int):
-            raise ValueError(f"segment_corrections.delete 的 segment_id 必须为整数，但实际为：{segment_id}")
-        segment_ids.add(segment_id)
+        try:
+            seg_id = _normalize_segment_id(segment_id)
+        except ValueError as e:
+            raise ValueError(f"segment_corrections.delete 中的 ID 无效：{e}")
+        segment_ids.add(seg_id)
+    delete_info.clear()
+    delete_info.extend(segment_ids)
 
     return segment_ids
         
@@ -697,58 +776,354 @@ def _check_segment_merge_info(merge_info: list) -> set:
     """
     if not isinstance(merge_info, list):
         raise ValueError("segment_corrections.merge 必须为 [[id1,id2], [id3,id4]] 的列表")
+    
+    # 扁平列表 → 嵌套列表（单组合并）
+    if merge_info and all([isinstance(m, (int, str)) for m in merge_info]):
+        _l = merge_info.copy()
+        merge_info.clear()
+        merge_info.extend([_l])
+    
     segment_ids = set()
-    for merge_pair in merge_info:
-        if not isinstance(merge_pair, (list, set)) or len(merge_pair) <= 1:
-            raise ValueError(f"segment_corrections.merge 的合并对必须是两个以上的id列表，但实际为：{merge_pair}")
-        for segment_id in merge_pair:
-            if not isinstance(segment_id, int):
-                raise ValueError(f"segment_corrections.merge 的 segment_id 必须为整数，但实际为：{segment_id}")
-            segment_ids.add(segment_id)
-
+    for i, merge_pair in enumerate(merge_info):
+        if not isinstance(merge_pair, (list, set, tuple)):
+            raise ValueError(f"segment_corrections.merge 的每个元素必须是列表，但遇到：{merge_pair}")
+        if len(merge_pair) < 2:
+            raise ValueError(f"segment_corrections.merge 的每个合并组至少需要2个ID，但 {merge_pair} 只有 {len(merge_pair)} 个")
+        
+        normalized_pair = []
+        for value in merge_pair:
+            try:
+                seg_id = _normalize_segment_id(value)
+            except ValueError as e:
+                raise ValueError(f"segment_corrections.merge 中的 ID 无效：{e}")
+            normalized_pair.append(seg_id)
+        
+        segment_ids.update(normalized_pair)
+        merge_info[i] = normalized_pair  # 替换为整数列表
+    
     return segment_ids
 
 
-def _recomputer_by_pool_length(raw_session: RawDataSwimSession, relevant_updates: dict) -> None:
+def _normalize_segment_id(value: any) -> int:
     """
-    草稿确认中要求修改泳道长度时，重新计算相关：更新分段的距离和配速
+    检查并规范化单个 segment_id，确保其为有效的整数类型。
+    
+    Args:
+        value: 待检查的值，可能是 int 或 str
+    
+    Returns:
+        int: 规范化后的整数 ID
+    
+    Raises:
+        ValueError: 当值无法转换为整数时抛出
     """
-    pool_length_raw = relevant_updates.get('pool_length')
-    if not pool_length_raw:
-        return
-    pool_length_value = int(str(pool_length_raw).replace("m", ""))
-    updated_distance_meters = relevant_updates.get('distance_meters')
-    if updated_distance_meters is None:
-        # 当确认信息中没有更新距离时，需要补充距离
-        new_relevant_updates = relevant_updates.copy()
-        new_relevant_updates['distance_meters'] = round(raw_session.num_active_lengths * pool_length_value)
-        _recomputer_by_distance_meters(raw_session, new_relevant_updates)
+    if isinstance(value, int):
+        return value
+    
+    if isinstance(value, str):
+        if value.isdigit():  # 仅含数字的正整数
+            return int(value)
+        else:
+            raise ValueError(f"segment_id 必须为纯数字字符串，但收到：'{value}'")
+    
+    raise ValueError(f"segment_id 必须为 int 或 str 类型，但收到：{type(value).__name__} ({value})")
 
 
-def _recomputer_by_distance_meters(raw_session: RawDataSwimSession, relevant_updates: dict) -> None:
+def _expand_confirmation_by_pool_length(db_session: Session,
+                                   raw_session: RawDataSwimSession, 
+                                   confirmation: dict) -> None:
     """
-    草稿确认中要求修改距离时，重新计算相关的字段
+    扩展修正信息，由于更新了池长和泳姿这些非技术指标
     """
-    distance_meters_raw = relevant_updates.get('distance_meters')
-    if distance_meters_raw is None:
+    pool_length_raw = confirmation.get('pool_length')
+    if pool_length_raw is None:
         return
     
-    raw_session.distance_meters = int(distance_meters_raw)
+    try:
+        pool_length_value = int(str(pool_length_raw).replace("m", ""))
+    except (TypeError, ValueError):
+        raise ValueError(f"修正内容中pool_length 必须为 m 后缀的数字，但实际为：{pool_length_raw}")
+    segment_corrections = confirmation.get('segment_corrections',{})
+    # 需要添加分段修正信息
+    raw_segments = segment_corrections.get('raw_segments')
+    if raw_segments is None:
+        raw_segments = _load_segments(db_session, raw_session.session_id)
+        segment_corrections['raw_segments'] = raw_segments
+    if raw_segments:
+        _original_update = segment_corrections.get('update', {})
+        new_raw_segments = []
+        for seg in raw_segments:
+            if seg['segment_type'] == SegmentTypeEnum.BASIC.value:
+                seg['distance_meters'] = pool_length_value
+                seg['avg_pace_seconds_per_100m'] = get_avg_pace_per_100m(seg['duration_seconds'],
+                                                                        pool_length_value)
+                _original_update[seg['segment_id']]['distance_meters'] = pool_length_value
+                _original_update[seg['segment_id']]['avg_pace_seconds_per_100m'] = seg['avg_pace_seconds_per_100m']
+            new_raw_segments.append(seg)
+        segment_corrections['update'] = _original_update
+        segment_corrections['raw_segments'] = new_raw_segments
+        confirmation['segment_corrections'] = segment_corrections
+    
+    #检查修正同时有没有传递更正距离
+    if confirmation.get('distance_meters') is None:
+        # 当确认信息中没有更新距离时，需要补充距离
+        confirmation['distance_meters'] = round(raw_session.num_active_lengths * pool_length_value)
 
 
-def _recomputer_by_swim_style(raw_session: RawDataSwimSession, relevant_updates: dict) -> None:
+def _expand_confirmation_by_swim_style(db_session: Session,
+                                       raw_session: RawDataSwimSession, 
+                                       confirmation: dict) -> None:
     """
-    草稿确认中要求修改泳姿时，重新计算相关的字段
+    扩展修正信息，由于更新泳姿需要，主要是非混合泳的处理
     """
+    swim_style = confirmation.get('swim_style')
+    if swim_style is None:
+        return
+    
+    swim_style = _extract_swim_style(swim_style)
+    if swim_style is None:
+        raise ValueError(f"修正内容中swim_style 非合法的泳姿名称：{swim_style}")
+    if swim_style != "混合泳":
+        # 纯单泳姿需要同时更新分段泳姿
+        segment_corrections = confirmation.get('segment_corrections',{})
+        # 需要添加分段修正信息
+        raw_segments = segment_corrections.get('raw_segments')
+        if raw_segments is None:
+            raw_segments = _load_segments(db_session, raw_session.session_id)
+            segment_corrections['raw_segments'] = raw_segments
+        if raw_segments:
+            _original_update = segment_corrections.get('update', {})
+            new_raw_segments = []
+            for seg in raw_segments:
+                if seg['segment_type'] != SegmentTypeEnum.IDLE.value:
+                    seg['swim_style'] = swim_style
+                    _original_update[seg['segment_id']]['swim_style'] = swim_style
+                new_raw_segments.append(seg)
+            segment_corrections['update'] = _original_update
+            segment_corrections['raw_segments'] = new_raw_segments
+            confirmation['segment_corrections'] = segment_corrections
 
 
-def _recomputer_by_moving_time(raw_session: RawDataSwimSession, relevant_updates: dict) -> None:
+def _expand_confirmation_by_metric(db_session: Session,
+                                   raw_session: RawDataSwimSession, 
+                                   confirmation: dict) -> None:
     """
-    草稿确认中要求修改移动时间时，重新计算相关的字段
+    扩展修正信息，因更新了指标相关信息
     """
+    distance_meters_corr = confirmation.get('distance_meters')
+    moving_time_corr = confirmation.get('moving_time')
+    stroke_count_corr = confirmation.get('stroke_count')
+    if distance_meters_corr is None and moving_time_corr is None and stroke_count_corr is None:
+        return
+    
+    if distance_meters_corr is not None and distance_meters_corr < 0:
+        raise ValueError(f"修正内容中distance_meters 必须为正数，但实际为：{distance_meters_corr}")
+    if moving_time_corr is not None and moving_time_corr <= 0:
+        raise ValueError(f"修正内容中moving_time 必须为非零正数，但实际为：{moving_time_corr}")
+    if stroke_count_corr is not None and stroke_count_corr < 0:
+        raise ValueError(f"修正内容中stroke_count 必须为正数，但实际为：{stroke_count_corr}")
+    
+    is_no_stroke_activity = any([stroke_count_corr is not None and stroke_count_corr == 0,
+                                 distance_meters_corr is not None and distance_meters_corr == 0])
+    if is_no_stroke_activity:
+        # 无划臂练习，需要处理分段及计算移动时间
+        _expand_confirmation_by_no_stroke(db_session, raw_session, confirmation)
+    else:
+        # 正常活动
+        moving_time = moving_time_corr or raw_session.moving_time
+        distance_meters = distance_meters_corr if distance_meters_corr is not None else raw_session.distance_meters
+        stroke_count = stroke_count_corr if stroke_count_corr is not None else raw_session.stroke_count
+        pool_length = confirmation.get('pool_length', raw_session.pool_length)
+        pool_length_value = int(str(pool_length).replace("m", ""))
+        num_active_lengths = int(distance_meters / pool_length_value)
+        confirmation['rest_time'] = round(raw_session.duration_seconds - moving_time, 2)
+        confirmation['avg_pace_seconds_per_100m'] = get_avg_pace_per_100m(moving_time, distance_meters) or 0
+        confirmation['avg_stroke_distance_cm'] = get_avg_stroke_distance_cm(distance_meters, stroke_count) or 0
+        confirmation['stroke_rate'] = get_avg_stroke_rate(stroke_count, moving_time)
+        confirmation['avg_swolf'] = get_avg_swolf(stroke_count, moving_time, num_active_lengths) or 0
 
 
-def _recomputer_by_stroke_count(raw_session: RawDataSwimSession, relevant_updates: dict) -> None:
+def _expand_confirmation_by_no_stroke(db_session: Session,
+                                      raw_session: RawDataSwimSession,
+                                      confirmation: dict) -> None:
     """
-    草稿确认中要求修改划水次数时，重新计算相关的字段
+    扩展修正信息，由于是无划臂活动，需要处理分段及计算移动时间和休息时间
     """
+    distance_meters = confirmation.get('distance_meters', raw_session.distance_meters)
+    moving_time = confirmation.get('moving_time')
+    swim_style = confirmation.get('swim_style', raw_session.swim_style)
+    confirmation['avg_stroke_distance_cm'] =  0
+    confirmation['stroke_rate'] = 0
+    confirmation['avg_swolf'] = 0
+    confirmation['stroke_count'] = 0
+
+    segment_corrections = confirmation.get('segment_corrections',{})
+    raw_segments = segment_corrections.get('raw_segments')
+    if raw_segments is None:
+        raw_segments = _load_segments(db_session, raw_session.session_id)
+        segment_corrections['raw_segments'] = raw_segments
+    if raw_segments:
+        del_segment_ids = set()
+        original_update = segment_corrections.get('update', {})
+        add_segments = segment_corrections.get('add', [])
+        lap_segments = [s for s in raw_segments if s['window_type'] == RawSegmentWindowTypeEnum.LAP.value]
+        if not lap_segments:
+            # FIT文件有可能缺失lap数据的情况，这情况只能通过手动添加lap数据解决，这里只做检查是否输入，是否按顺序要求输入，就只能相信输入方了
+            if not add_segments:
+                msg = f"""
+                缺失手动的lap数据，请查看APP并按展示顺序补充全部lap数据！
+                并且填写window_type={RawSegmentWindowTypeEnum.LAP.value}，
+                以及如实填写segment_type={SegmentTypeEnum.MANUAL.value} or {SegmentTypeEnum.IDLE.value}
+                """
+                raise ValueError(msg)
+            if moving_time is None:
+                moving_time = round(sum(
+                    [s['duration_seconds'] for s in add_segments if s['segment_type'] == SegmentTypeEnum.MANUAL.value],
+                                        2))
+                confirmation['moving_time'] = moving_time
+
+            confirmation['rest_time'] = round(raw_session.duration_seconds - moving_time,2)
+            confirmation['avg_pace_seconds_per_100m'] = get_avg_pace_per_100m(moving_time, distance_meters) or 0
+            return
+        lap_segment_df = pd.DataFrame(lap_segments)
+        lap_segment_df.set_index('segment_id', inplace=True) 
+        # ── 计算活动/空闲分段数量 ──────────────────────────
+        active_lap_mask = (lap_segment_df['segment_number'] % 2 == 1)
+        idle_lap_mask = (lap_segment_df['segment_number'] % 2 == 0)
+        active_count = active_lap_mask.sum()
+        idle_count = idle_lap_mask.sum()
+
+        equal_counts, actual_group = determine_equal_no_stroke_counts(
+            raw_session.to_dict(), lap_segment_df, active_lap_mask, active_count, idle_count,
+        )
+
+        # ── 弃除超出实际分组数的分段 ──────────────────────────
+        if actual_group is not None:
+            if active_count > actual_group:
+                active_indices_to_drop = lap_segment_df[active_lap_mask].index[
+                    actual_group:
+                ]
+                lap_segment_df.drop(active_indices_to_drop, inplace=True)
+                del_segment_ids.update(active_indices_to_drop)
+            if idle_count > actual_group:
+                idle_indices_to_drop = lap_segment_df[idle_lap_mask].index[
+                    actual_group:
+                ]
+                lap_segment_df.drop(idle_indices_to_drop, inplace=True)
+                del_segment_ids.update(idle_indices_to_drop)
+            # 重新计算 mask 和计数
+            active_lap_mask = (lap_segment_df['segment_number'] % 2 == 1)
+            idle_lap_mask = (lap_segment_df['segment_number'] % 2 == 0)
+            active_count = active_lap_mask.sum()
+            idle_count = idle_lap_mask.sum()
+
+        # ── 判断是否需要重新计划移动和休息时间，只有在没有输入移动时间时才需要 ── 
+        # - 判断是否实际为相等（多出一个零时长方段视为相等）──
+        if moving_time is None:
+            if equal_counts:
+                # 标准逻辑：活动分段时长和 = 移动时间
+                moving_time = round(
+                    float(lap_segment_df.loc[active_lap_mask, 'duration_seconds'].sum()), 2
+                )
+                confirmation['rest_time'] = round(raw_session.duration_seconds - moving_time, 2)
+            else:
+                # 不等逻辑：空闲分段时长和 = 空闲时间，移动时间 = 总时长 - 空闲时间
+                idle_time = round(
+                    float(lap_segment_df.loc[idle_lap_mask, 'duration_seconds'].sum()), 2
+                )
+                moving_time = round(raw_session.duration_seconds - idle_time, 2)
+                confirmation['rest_time'] = idle_time
+            confirmation['moving_time'] = moving_time
+        else:
+            confirmation['rest_time'] = round(raw_session.duration_seconds - moving_time,2)        
+
+        lap_segment_df[['distance_meters', "avg_swolf", "stroke_count", "stroke_rate"]] = 0
+        lap_segment_df['avg_pace_seconds_per_100m'] = 0.0
+        lap_segment_df.loc[idle_lap_mask, ['distance_meters', "avg_swolf", 
+                                       "stroke_count", "stroke_rate",
+                                       'avg_pace_seconds_per_100m','swim_style']] = None
+        lap_segment_df.loc[idle_lap_mask, 'segment_type'] = SegmentTypeEnum.IDLE.value
+
+        # 真实活动分段：数量相同时 = active_lap_mask；实际相等但多一个零时长 → 去掉最后一个
+        if equal_counts and active_count > idle_count:
+            real_active = active_lap_mask.copy()
+            real_active_idx = lap_segment_df[real_active].index
+            del real_active[real_active_idx[-1]]
+            active_len = idle_count
+            lap_segment_df.drop(real_active_idx[-1], inplace=True)
+            del_segment_ids.add(real_active_idx[-1])
+        else:
+            real_active = active_lap_mask
+            active_len = active_count
+        lap_segment_df.loc[real_active, 'swim_style'] = f"{swim_style}-无划臂"
+        if distance_meters and active_len:
+            active_indices = lap_segment_df[real_active].index
+            segment_distance = int(distance_meters / active_len)
+            lap_segment_df.loc[real_active, 'distance_meters'] = segment_distance
+            segment_df_duration = lap_segment_df.loc[real_active, 'duration_seconds']
+            lap_segment_df.loc[real_active, 'avg_pace_seconds_per_100m'] = (
+                segment_df_duration / (segment_distance / 100)
+            )
+
+            # 不等时调整最后一个活动分段的时长
+            if not equal_counts and active_len > 0:
+                if len(active_indices) > 1:
+                    prev_active_time = float(
+                        lap_segment_df.loc[active_indices[:-1], 'duration_seconds'].sum()
+                    )
+                else:
+                    prev_active_time = 0.0
+                last_duration = round(moving_time - prev_active_time, 2)
+                if last_duration < 0:
+                    last_duration = 0.0
+                lap_segment_df.at[active_indices[-1], 'duration_seconds'] = last_duration
+                lap_segment_df.at[active_indices[-1], 'avg_pace_seconds_per_100m'] = (
+                    last_duration / (segment_distance / 100) if segment_distance > 0 else 0.0
+                )
+
+            idle_len = idle_count
+            # 当空闲分段数 idle_len == active_len 时，调整最后一个空闲分段时长
+            if idle_len > 0 and idle_len == active_len:
+                previous_idle = lap_segment_df.loc[idle_lap_mask, 'duration_seconds'].iloc[:-1]
+                last_idle = round(confirmation['rest_time'] - float(previous_idle.sum()), 2)
+                if last_idle < 0:
+                    last_idle = 0.0
+                lap_segment_df.at[lap_segment_df[idle_lap_mask].index[-1], 'duration_seconds'] = last_idle
+
+        lap_updates = lap_segment_df[['distance_meters', "avg_swolf", "duration_seconds",
+                                       "stroke_count", "stroke_rate", 'segment_type'
+                                       'avg_pace_seconds_per_100m','swim_style']
+                                       ].replace({np.nan: None, pd.NaT: None}).to_dict(orient='index')
+        for sid, update in lap_updates.items():
+            if sid in original_update:
+                if 'swim_style' in original_update[sid]:
+                    update['swim_style'] = original_update[sid]['swim_style']
+                original_update[sid].update(update)
+            else:
+                original_update[sid] = update
+        segment_corrections['update'] = original_update
+        if del_segment_ids:
+            if segment_corrections.get('delete') is None:
+                segment_corrections['delete'] = list(del_segment_ids)
+            elif segment_corrections.get('delete'):
+                segment_corrections['delete'].extend(list(del_segment_ids))
+        confirmation['segment_corrections'] = segment_corrections
+    
+    confirmation['avg_pace_seconds_per_100m'] = get_avg_pace_per_100m(moving_time, distance_meters) or 0
+
+
+def _extract_swim_style(swim_style: str) -> str|None:
+    """
+    验证泳姿是否正确，这里预留了查询泳姿维度表的接口，目前这里直接判断不走数据库查询
+    """
+    valid_styles = {
+        "混合泳":"混合泳",
+        "蛙泳":"蛙泳", 
+        "自由泳":"自由泳", 
+        "蝶泳":"蝶泳", 
+        "仰泳":"仰泳",
+        "背泳":"仰泳",
+        "反蛙泳":"反蛙泳"
+        }
+    
+    return valid_styles.get(swim_style, None)

@@ -181,8 +181,8 @@ class RawDataSwimSegment(RawData):
                             values_callable=lambda e: [m.value for m in e]),
                     comment=f"文件类型：{[e.value for e in RawSegmentWindowTypeEnum]}")
     
-    start_time = Column(DateTime, nullable=False, comment='开始日期,格式：YYYY-MM-DD HH:MM:SS')
-    end_time = Column(DateTime, nullable=False, comment='结束日期,格式：YYYY-MM-DD HH:MM:SS')
+    start_time = Column(DateTime, comment='开始日期,格式：YYYY-MM-DD HH:MM:SS')
+    end_time = Column(DateTime, comment='结束日期,格式：YYYY-MM-DD HH:MM:SS')
     
     # 游泳开始时间（精确到分钟）
     record_date = Column(DateTime, nullable=False, comment='记录日期,格式：YYYY-MM-DD HH:MM:SS')
@@ -225,6 +225,29 @@ class RawDataSwimSegment(RawData):
             'max_heart_rate',
             'min_heart_rate',
             'calories_burned',
+            'stroke_rate',
+            'stroke_count',
+            'water_temperature_c'
+        }
+    
+    @staticmethod
+    def valid_confirm_add_fields() -> set:
+        """
+        获取确认操作中可添加的字段
+        """
+        return {
+            'session_id',
+            'record_date',
+            'window_type',
+            'segment_type',
+            'swim_style',
+            'distance_meters',
+            'duration_seconds',
+            'avg_pace_seconds_per_100m',
+            'avg_swolf',
+            'avg_heart_rate',
+            'max_heart_rate',
+            'min_heart_rate',
             'stroke_rate',
             'stroke_count',
             'water_temperature_c'
