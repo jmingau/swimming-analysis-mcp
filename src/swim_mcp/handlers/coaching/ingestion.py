@@ -143,7 +143,7 @@ async def get_pending_drafts(
            - "moving_time": 248.0,  # 移动时间
            - "rest_time": 0.0,
            - "pool_length": "50m",  # 泳池长度
-           - "stroke_count": 88,
+           - "stroke_count": 88,  # 划水次数
            - "training_flag": 放松,  # 展示解析程序识别的训练标签，供大模型分析去匹配训练类型
            - "anomaly_flags": None,  # 展示解析程序识别的异常标签，供大模型分析去修正数据
            - "anomaly_fixed_status": None, # 数据异常标签的修正状态，提示给大模型或者人工去修正
@@ -237,6 +237,7 @@ async def get_draft_detail(
         - session: 完整的汇总数据（同 get_pending_drafts 但更详细）
         - segments: 分段数据列表（如有）
         - heart_rate_zones: 心率区间分布（如有）
+        - events: 事件数据列表（如有）
         - description: 手表APP的描述内容（如有，从 FIT 文件中提取）
     """
     response = CoachingResponse(success=True, data=None, message="查询成功")
@@ -292,6 +293,9 @@ async def confirm_drafts_batch(
             - update: 更新分段，动作信息 = {id: {field: value}}
             - add: 新增分段，动作信息 = [{field: value,...},]
             - delete: 删除分段，动作信息 = [id1, id2] 或 [] # 注意：`[]` 表示删除所有分段
+        - anomaly_corrections: dict|None  # 异常修正项
+            - remove: 移除异常，动作信息 = ["异常类型1", "异常类型2"]
+            - add: 添加异常，动作信息 = ["异常类型1", "异常类型2"]
         - action: str  # 必须为 "delete"（删除）、"update"（仅更新）或 "confirm"（确认并写入）
     
     Returns:

@@ -100,6 +100,9 @@ class RawFileParser:
         RawParseAnomalyFlags.POOL_LENGTH_WRONG.value: ['session', 'segment'],
         RawParseAnomalyFlags.REST_TIME_ERROR.value: ['session', 'segment'],
         RawParseAnomalyFlags.NO_STROKE.value: ['session', 'segment'],
+        RawParseAnomalyFlags.DISTANCE_UNKNOWN.value: ['session', 'segment'],
+        RawParseAnomalyFlags.DISTANCE_SPLIT_MERGE.value: ['session', 'segment'],
+        RawParseAnomalyFlags.DISTANCE_VALUE_WRONG.value: ['session', 'segment'],
     }
     SWIM_STYLE_MAP = {
         "freestyle": "自由泳",
@@ -984,9 +987,9 @@ class JsonRawFileParser(RawFileParser):
     def _validate_anomaly_flags(self, session_data: Dict[str, Any]) -> Optional[set[str]]:
         """
         获取异常标志，处理异常包括：
-        1. 距离错误但圈数对
+        1. 距离错误-数值不对
         2. 泳姿识别有误
-        3. 划臂练习
+        3. 无划臂
         4. 休息时间错误（持续游）
 
         Args:

@@ -39,17 +39,21 @@ class ConfirmStatusEnum(str, enum.Enum):
     PENDING = '待确认'
     CONFIRMED = '已确认'
     REJECTED = '拒绝'
+    FINISHED = '已完成'
 
 
 class RawParseAnomalyFlags(str, enum.Enum):
     """Raw data anormal flags"""
-    SPLIT_MERGE = '误拆圈导致距离错误'
-    ERROR_DISTANCE = '距离错误但圈数对'
+    SPLIT_MERGE = '距离错误-多拆单圈'
+    ERROR_DISTANCE = '距离错误-数值不对'
     STROKE_MISMATCH = '泳姿识别有误'
     POOL_LENGTH_WRONG = '池长设置错误'
-    MISS_ACTIVE_LENGTH = '丢失某个池长单圏'
+    MISS_ACTIVE_LENGTH = '丢失池长单圏'
     REST_TIME_ERROR = '休息时间错误'
     NO_STROKE = '无划臂'
+    DISTANCE_UNKNOWN = '距离错误-未知'
+    DISTANCE_SPLIT_MERGE = '距离错误-多拆单圈'
+    DISTANCE_VALUE_WRONG = '距离错误-数值不对'
 
 
 class RawParseTrainingFlags(str, enum.Enum):

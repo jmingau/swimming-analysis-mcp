@@ -123,6 +123,7 @@ class FileConfirmService:
                 "session": { ... },
                 "segments": [ ... ],
                 "heart_rate_zones": [ ... ],
+                "events": [ ... ],
                 "description": remark
             } 或 None
         """
@@ -150,10 +151,18 @@ class FileConfirmService:
             ).scalars().all()
             heart_rate_zones = [r.to_dict(time_format="%Y-%m-%d %H:%M:%S") for r in raw_hr_zones]
 
+            raw_events = session.execute(
+                select(RawDataSwimEvent)
+                .where(RawDataSwimEvent.session_id == str(session_id))
+                .order_by(RawDataSwimEvent.event_timestamp.asc())
+            ).scalars().all()
+            events = [r.to_dict(time_format="%Y-%m-%d %H:%M:%S") for r in raw_events]
+
         return {
             "session": session_data,
             "segments": segments,
             "heart_rate_zones": heart_rate_zones,
+            "events": _agg_events(events),
             "description": session_data.get("remark")
         }
 
@@ -234,8 +243,14 @@ class FileConfirmService:
                         expand_confirmation.get("segment_corrections")
                     )
 
+                    # ─ 4. 异常标记修正处理 ──────────────────────────────
+                    self._apply_anomaly_corrections(raw_session, expand_confirmation.get("anomaly_corrections"))
+
                     # ── 5. 最终状态 ──────────────────────────────────
                     if action == "confirm":
+                        anomaly_fixed_status = raw_session.anomaly_fixed_status
+                        if anomaly_fixed_status and isinstance(anomaly_fixed_status, dict):
+                            raw_session.anomaly_fixed_status = {f : {k: True for k in fixed_status} for f, fixed_status in anomaly_fixed_status.items()}
                         raw_session.confirm_status = ConfirmStatusEnum.CONFIRMED
                         raw_session.confirmed_at = datetime.now()
                         self._update_file_metadata_status(
@@ -276,11 +291,19 @@ class FileConfirmService:
         if segment_corrections:
             _corrected_segment_ids = segment_corrections.get("segment_ids")
             raw_segments = self._load_segments(db_session, raw_session.session_id)
-            _tmp_segment_ids = _corrected_segment_ids & {int(seg.get('segment_id')) for seg in raw_segments}
+            raw_segments_by_id = {int(seg.get('segment_id')): seg for seg in raw_segments}
+            _tmp_segment_ids = _corrected_segment_ids & set(raw_segments_by_id.keys())
             if _tmp_segment_ids != _corrected_segment_ids:
                 raise ValueError(f"分段修正选项中指定的分段 ID 不属于当前会话 `{raw_session.session_id}`：{_corrected_segment_ids - _tmp_segment_ids}")
-            segment_corrections['raw_segments'] = raw_segments
+            if "update" in segment_corrections:
+                for seg_id, update_info in segment_corrections.get("update").items():
+                    raw_segments_by_id[seg_id].update(update_info)
+            segment_corrections['raw_segments'] = list(raw_segments_by_id.values())
         item["segment_corrections"] = segment_corrections
+        
+        # 处理异常标记修正选项
+        anomaly_corrections = self._normalize_anomaly_corrections(raw_session.anomaly_flags, item.get("anomaly_corrections"))
+        item["anomaly_corrections"] = anomaly_corrections
 
         if not self._should_recompute_session_derived_fields(item):
             return item
@@ -294,6 +317,39 @@ class FileConfirmService:
             pri(db_session, raw_session, _confirmation)
 
         return _confirmation
+    
+    def _normalize_anomaly_corrections(self, current_flags: list | None,
+                                    anomaly_corrections: dict | None) -> dict:
+        """
+        规范化 anomaly_corrections 的格式，确保其为字典，并检查每个动作的合法性。
+        规范化后的字典结构：
+        {
+            'remove': set(),  # 移除的异常类型集合
+            'add': set(),     # 添加的异常类型集合
+        }
+        """
+        if not anomaly_corrections:
+            return {}
+        if not isinstance(anomaly_corrections, dict):
+            raise ValueError("anomaly_corrections 必须为字典")
+        
+        normalized = {'remove': set(), 'add': set()}
+        for action, action_info in anomaly_corrections.items():
+            action_key = action.strip().lower()
+            if action_key not in normalized:
+                raise ValueError(f"anomaly_corrections 不支持的动作：{action}")
+            if not isinstance(action_info, list):
+                raise ValueError(f"anomaly_corrections.{action} 必须为列表")
+            flags = {str(f).strip() for f in action_info if f is not None}
+            if action_key == 'remove':
+                if current_flags is None:
+                    raise ValueError("无法移除异常标记，因为当前会话的 anomaly_flags 为空")
+                invalid_flags = flags - set(current_flags)
+                if invalid_flags:
+                    raise ValueError(f"anomaly_corrections.remove 中指定的异常标记不属于当前会话的 anomaly_flags：{invalid_flags}")
+            normalized[action_key] = flags
+        
+        return normalized
 
     def _extract_session_updates(self, item: dict) -> dict:
         """
@@ -305,7 +361,7 @@ class FileConfirmService:
             "stroke_count", "pool_length", "training_flag", "remark",
             "duration_seconds", "avg_pace_seconds_per_100m", "stroke_rate",
             "avg_swolf", "avg_heart_rate", "max_heart_rate", "min_heart_rate",
-            "calories_burned", "rest_time", "stroke_distance_cm",
+            "calories_burned", "rest_time", "stroke_distance_cm", 'num_active_lengths'
         }
         updates = {}
         for key, value in item.items():
@@ -319,6 +375,25 @@ class FileConfirmService:
         """
         for key, value in updates.items():
             setattr(raw_session, key, value)
+
+    def _apply_anomaly_corrections(self, raw_session: RawDataSwimSession, anomaly_corrections: dict) -> None:
+        """
+        应用异常标记修正
+        """
+        if not anomaly_corrections:
+            return
+        current_flags = set(raw_session.anomaly_flags or [])
+        anomaly_flag_status = raw_session.anomaly_fixed_status or {}
+        remove_flags = anomaly_corrections.get("remove", set())
+        add_flags = anomaly_corrections.get("add", set())
+        for flag in remove_flags:
+            if flag in anomaly_flag_status:
+                del anomaly_flag_status[flag]
+        for flag in add_flags:
+            anomaly_flag_status[flag] = {k: True for k in anomaly_flag_status.get(flag, {})}
+        updated_flags = (current_flags - remove_flags) | add_flags
+        raw_session.anomaly_flags = list(updated_flags) if updated_flags else None
+        raw_session.anomaly_fixed_status = anomaly_flag_status
 
     def _should_recompute_session_derived_fields(self, explicit_updates: dict) -> bool:
         """
@@ -545,57 +620,80 @@ class FileConfirmService:
         rows = sorted(rows, key=lambda r: r.get("start_time") or r.get("segment_number"))
         first = rows[0]
         last = rows[-1]
-        merged_distance = 0
-        total_duration = 0
-        avg_swolf = 0
-        calories_burned = 0
-        stroke_count = 0
-        heart_rates = []
-        durations = []
+
+        # ----- 简单求和 -----
+        total_duration = sum(r.get("duration_seconds") or 0 for r in rows)
+        avg_swolf      = sum(r.get("avg_swolf") or 0 for r in rows)
+        calories_burned= sum(r.get("calories_burned") or 0 for r in rows)
+        stroke_count   = sum(r.get("stroke_count") or 0 for r in rows)
+
+        # ----- 极值 -----
+        max_heart_rate = max(
+            (r["max_heart_rate"] for r in rows if "max_heart_rate" in r),
+            default=None
+        )
+        min_heart_rate = min(
+            (r["min_heart_rate"] for r in rows if "min_heart_rate" in r),
+            default=None
+        )
+
+        # ----- 距离（取最大值，符合原逻辑）-----
+        merged_distance = max(
+            (r.get("distance_meters") or 0 for r in rows),
+            default=0
+        )
+
+        # ----- 第一个非空值（水温和泳姿）-----
+        water_temperature_c = next(
+            (r["water_temperature_c"] for r in rows if r.get("water_temperature_c") is not None),
+            None
+        )
+        swim_style = next(
+            (r["swim_style"] for r in rows if r.get("swim_style") is not None),
+            None
+        )
+
+        # ----- 合并集合（仍用循环，避免多次创建临时set）/ 取平均心率的数据 -----
         file_id = set()
         source_type = set()
-        for row in rows:
-            file_id |= set(row.get("file_id", []))
-            source_type |= set(row.get("source_type", []))
-            total_duration += row.get("duration_seconds", 0)
-            avg_swolf += row.get("avg_swolf", 0)
-            calories_burned += row.get("calories_burned", 0)
-            stroke_count += row.get("stroke_count", 0)
-            if row.get("avg_heart_rate") is not None:
-                heart_rates.append(row.get("avg_heart_rate", 0))
-                durations.append(row.get("duration_seconds", 0))
-            if row.get("distance_meters") is not None:
-                _distance = row.get("distance_meters")
-                merged_distance = _distance if _distance > merged_distance else merged_distance
+        heart_rates = []
+        durations = []
+        for r in rows:
+            file_id.update(r.get("file_id", []))
+            source_type.update(r.get("source_type", []))
+            if r.get("avg_heart_rate") is not None:
+                heart_rates.append(r.get("avg_heart_rate"))
+                durations.append(r.get("duration_seconds"))
+
+        # ----- 构造返回字典 -----
         total_duration = round(total_duration, 2)
+
         merged = {
             "session_id": first["session_id"],
             "file_id": list(file_id),
             "source_type": list(source_type),
-            "window_type": first.get("window_type"),
-            "segment_type": first.get("segment_type"),
+            "window_type": RawSegmentWindowTypeEnum.POOL_LENGTH.value,
+            "segment_type": SegmentTypeEnum.BASIC.value,
             "start_time": first.get("start_time"),
             "end_time": last.get("end_time"),
             "record_date": first.get("record_date"),
-            "segment_number": first.get("segment_number") or 1,
-            "swim_style": first.get("swim_style"),
+            "segment_number": first.get("segment_number"),
+            "swim_style": swim_style,
             "distance_meters": merged_distance,
             "duration_seconds": total_duration,
             "avg_pace_seconds_per_100m": get_avg_pace_per_100m(total_duration, merged_distance) or 0,
             "avg_swolf": avg_swolf,
             "avg_heart_rate": None,
-            "max_heart_rate": None,
-            "min_heart_rate": None,
+            "max_heart_rate": max_heart_rate,
+            "min_heart_rate": min_heart_rate,
             "calories_burned": calories_burned,
             "stroke_rate": get_avg_stroke_rate(stroke_count, total_duration) or 0,
             "stroke_count": stroke_count,
-            "water_temperature_c": first.get("water_temperature_c"),
+            "water_temperature_c": water_temperature_c,
         }
 
-        if heart_rates:
+        if heart_rates and durations:
             merged["avg_heart_rate"] = get_weighted_avg_heart_rate(heart_rates, durations)
-            merged["max_heart_rate"] = max(heart_rates)
-            merged["min_heart_rate"] = min(heart_rates)
 
         return merged
 
@@ -857,8 +955,10 @@ def _expand_confirmation_by_pool_length(db_session: Session,
                 seg['distance_meters'] = pool_length_value
                 seg['avg_pace_seconds_per_100m'] = get_avg_pace_per_100m(seg['duration_seconds'],
                                                                         pool_length_value)
-                _original_update[seg['segment_id']]['distance_meters'] = pool_length_value
-                _original_update[seg['segment_id']]['avg_pace_seconds_per_100m'] = seg['avg_pace_seconds_per_100m']
+                _original_update.setdefault(seg['segment_id'],{}).update({
+                    'distance_meters': pool_length_value,
+                    'avg_pace_seconds_per_100m': seg['avg_pace_seconds_per_100m']
+                })
             new_raw_segments.append(seg)
         segment_corrections['update'] = _original_update
         segment_corrections['raw_segments'] = new_raw_segments
@@ -897,7 +997,9 @@ def _expand_confirmation_by_swim_style(db_session: Session,
             for seg in raw_segments:
                 if seg['segment_type'] != SegmentTypeEnum.IDLE.value:
                     seg['swim_style'] = swim_style
-                    _original_update[seg['segment_id']]['swim_style'] = swim_style
+                    _original_update.setdefault(seg['segment_id'],{}).update({
+                        'swim_style': swim_style
+                    })
                 new_raw_segments.append(seg)
             segment_corrections['update'] = _original_update
             segment_corrections['raw_segments'] = new_raw_segments
@@ -936,9 +1038,10 @@ def _expand_confirmation_by_metric(db_session: Session,
         pool_length = confirmation.get('pool_length', raw_session.pool_length)
         pool_length_value = int(str(pool_length).replace("m", ""))
         num_active_lengths = int(distance_meters / pool_length_value)
+        confirmation['num_active_lengths'] = num_active_lengths
         confirmation['rest_time'] = round(raw_session.duration_seconds - moving_time, 2)
         confirmation['avg_pace_seconds_per_100m'] = get_avg_pace_per_100m(moving_time, distance_meters) or 0
-        confirmation['avg_stroke_distance_cm'] = get_avg_stroke_distance_cm(distance_meters, stroke_count) or 0
+        confirmation['stroke_distance_cm'] = get_avg_stroke_distance_cm(distance_meters, stroke_count) or 0
         confirmation['stroke_rate'] = get_avg_stroke_rate(stroke_count, moving_time)
         confirmation['avg_swolf'] = get_avg_swolf(stroke_count, moving_time, num_active_lengths) or 0
 
@@ -952,7 +1055,8 @@ def _expand_confirmation_by_no_stroke(db_session: Session,
     distance_meters = confirmation.get('distance_meters', raw_session.distance_meters)
     moving_time = confirmation.get('moving_time')
     swim_style = confirmation.get('swim_style', raw_session.swim_style)
-    confirmation['avg_stroke_distance_cm'] =  0
+    confirmation['num_active_lengths'] = 0
+    confirmation['stroke_distance_cm'] =  0
     confirmation['stroke_rate'] = 0
     confirmation['avg_swolf'] = 0
     confirmation['stroke_count'] = 0
@@ -1091,7 +1195,7 @@ def _expand_confirmation_by_no_stroke(db_session: Session,
                 lap_segment_df.at[lap_segment_df[idle_lap_mask].index[-1], 'duration_seconds'] = last_idle
 
         lap_updates = lap_segment_df[['distance_meters', "avg_swolf", "duration_seconds",
-                                       "stroke_count", "stroke_rate", 'segment_type'
+                                       "stroke_count", "stroke_rate", 'segment_type',
                                        'avg_pace_seconds_per_100m','swim_style']
                                        ].replace({np.nan: None, pd.NaT: None}).to_dict(orient='index')
         for sid, update in lap_updates.items():
@@ -1127,3 +1231,97 @@ def _extract_swim_style(swim_style: str) -> str|None:
         }
     
     return valid_styles.get(swim_style, None)
+
+
+def _agg_events(events: list) -> list:
+    """
+    按分割点切分窗口（分割点定义：event_name='swimming' 且 event_type == 'turn'），
+    统计每个窗口内的 swimming stroke 次数，并补充分割点上的字段（归属于前一个窗口），
+    同时生成 event 列描述窗口内所有事件类型。
+
+    参数:
+        events: 事件数据 list，需含 event_name, event_type, event_timestamp
+            以及 prev_pool_length_duration_seconds, prev_pool_length_style, total_lengths, distance_meters
+        split_point_as_start: 是否将分割点时间作为下一个窗口的开始时间（默认 True）
+                              True  -> 分割点本身作为窗口第一条记录
+                              False -> 分割点被排除，窗口从分割点后开始
+
+    返回:
+        DataFrame，包含列：
+            start_time, end_time, stroke_count,
+            duration_seconds, swim_style, total_lengths, distance_meters,
+            event
+    """
+    if not events:
+        return []
+    
+    data = pd.DataFrame(events)
+    split_on = 'turn'
+    # 1. 复制数据，转换时间戳并排序
+    data['event_timestamp'] = pd.to_datetime(data['event_timestamp'])
+    data = data.sort_values('event_timestamp').reset_index(drop=True)
+
+    # 2. 标记分割点：event_name='swimming' 且 event_type == split_on
+    is_split = (data['event_name'] == 'swimming') & (data['event_type'] == split_on)
+
+    # 3. 生成窗口 ID
+    group_id = is_split.cumsum()
+    data['window_id'] = group_id
+    working_data = data.copy()
+
+    # 4. 计算基本统计（start_time, end_time, stroke_count）
+    basic_stats = (
+        working_data.groupby('window_id', sort=False)
+        .agg(
+            start_time=('event_timestamp', 'first'),
+            end_time=('event_timestamp', 'last'),
+            stroke_count=('event_type', lambda x: ((working_data.loc[x.index, 'event_name'] == 'swimming') & (x == 'stroke')).sum())
+        )
+        .reset_index()
+    )
+
+    # 5. 生成 event 描述（需要整个分组 DataFrame）
+    def make_event_desc(grp: pd.DataFrame) -> str:
+        pairs = grp[['event_name', 'event_type']].drop_duplicates()
+        parts = []
+        for ename, sub in pairs.groupby('event_name'):
+            types = sub['event_type'].unique().tolist()
+            types = [t for t in types if pd.notna(t) and t != '']
+            if types:
+                parts.append(f"{ename} - {', '.join(types)}")
+            else:
+                parts.append(ename)
+        return '; '.join(parts)
+
+    event_desc = (
+        working_data.groupby('window_id', sort=False)
+        .apply(make_event_desc, include_groups=False)
+        .reset_index(name='event')
+    )
+
+    # 合并基本统计和 event 描述
+    stats = basic_stats.merge(event_desc, on='window_id', how='left')
+
+    # 6. 提取分割点记录中的额外字段（归属于前一个窗口）
+    splits = data[is_split].copy()
+    if not splits.empty:
+        splits['split_order'] = range(len(splits))
+        split_fields = (
+            splits.groupby('split_order', sort=False)
+            .agg(
+                duration_seconds=('prev_pool_length_duration_seconds', 'first'),
+                swim_style=('prev_pool_length_style', 'first'),
+                total_lengths=('total_lengths', 'first'),
+                distance_meters=('distance_meters', 'first')
+            )
+            .reset_index()
+            .rename(columns={'split_order': 'window_id'})
+        )
+        result = stats.merge(split_fields, on='window_id', how='left')
+    else:
+        result = stats.copy()
+        for col in ['duration_seconds', 'swim_style', 'total_lengths', 'distance_meters']:
+            result[col] = None
+
+    result.drop(columns='window_id', inplace=True)
+    return result.replace({np.nan: None, pd.NaT: None}).to_dict(orient='records')

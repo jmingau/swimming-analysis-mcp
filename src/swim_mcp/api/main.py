@@ -11,6 +11,10 @@ Run with::
 ..  or via the project's Makefile (if configured).
 """
 import os
+from dotenv import load_dotenv
+
+load_dotenv()
+
 from datetime import datetime
 from pathlib import Path
 
@@ -23,9 +27,7 @@ from .deps import get_current_user, get_db
 from ..services.api.raw_file_service import RawFileUploadService
 from ..services.raw_parser import get_raw_file_parser, RawFileNotSupportedError, RawFileInvalidError
 from ..services.api.raw_session_service import RawSessionUploadService
-from dotenv import load_dotenv
 
-load_dotenv()
 logger = setup_logger(__name__)
 
 # ── Application config ────────────────────────────────────────────────────────
