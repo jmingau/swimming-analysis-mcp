@@ -629,7 +629,7 @@ class FitRawFileParser(RawFileParser):
             "record_date": MappingColumn("start_time", True, 
                                           formatter=lambda x: _extract_record_date(_utc_to_local_time(x))),
             "total_duration":  MappingColumn("total_timer_time", True, formatter=_format_seconds),
-            "hr_zone": MappingColumn("time_in_hr_zone", True)
+            "hr_zone": MappingColumn("time_in_hr_zone", default=[0 for _ in self._zone_type_map])
         }
         zone_data = self._extract(self._get_fitfile_msg_dict(fitfile, "session"), extract_map)
         session_id = generate_training_record_id(zone_data["record_date"])
