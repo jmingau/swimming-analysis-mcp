@@ -14,7 +14,7 @@ import pandas as pd
 import numpy as np
 
 from ..db.engine import DatabaseManager
-from ..db.enums import ConfirmStatusEnum, ParseStatusEnum, SegmentTypeEnum, RawSegmentWindowTypeEnum
+from ..db.enums import ConfirmStatusEnum, ParseStatusEnum, SegmentTypeEnum, RawSegmentWindowTypeEnum, PoolLengthEnum
 from ..db.models import (RawDataFileMetadata, RawDataSwimSession, RawDataSwimSample,
                          RawDataHeartRateZone, RawDataSwimSegment, RawDataSwimEvent)
 from ..utils.metric_calculate import (
@@ -1036,6 +1036,8 @@ def _expand_confirmation_by_metric(db_session: Session,
         distance_meters = distance_meters_corr if distance_meters_corr is not None else raw_session.distance_meters
         stroke_count = stroke_count_corr if stroke_count_corr is not None else raw_session.stroke_count
         pool_length = confirmation.get('pool_length', raw_session.pool_length)
+        if isinstance(pool_length, PoolLengthEnum):
+            pool_length = pool_length.value
         pool_length_value = int(str(pool_length).replace("m", ""))
         num_active_lengths = int(distance_meters / pool_length_value)
         confirmation['num_active_lengths'] = num_active_lengths

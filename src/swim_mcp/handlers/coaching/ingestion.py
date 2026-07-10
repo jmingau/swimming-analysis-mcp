@@ -236,7 +236,6 @@ async def get_draft_detail(
         CoachingResponse.data:
         - session: 完整的汇总数据（同 get_pending_drafts 但更详细）
         - segments: 分段数据列表（如有）
-        - heart_rate_zones: 心率区间分布（如有）
         - events: 事件数据列表（如有）
         - description: 手表APP的描述内容（如有，从 FIT 文件中提取）
     """
@@ -252,12 +251,12 @@ async def get_draft_detail(
             logger.warning("get_draft_detail: draft not found or not pending: %s", session_id)
             return response
 
-        response.data = detail
+        response.data = {k: detail.get(k) for k in ["session", "segments", "events", "description"] if k in detail}
         logger.info(
-            "get_draft_detail succeeded: session_id=%s segments=%d heart_rate_zones=%d",
+            "get_draft_detail succeeded: session_id=%s segments=%d events=%d",
             session_id,
             len(detail["segments"]),
-            len(detail["heart_rate_zones"])
+            len(detail["events"])
         )
     except Exception:
         response.success = False

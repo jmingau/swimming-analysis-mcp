@@ -1761,6 +1761,7 @@ def _extract_anomaly_flags(remark: str) -> Optional[set[str]]:
         "误拆单圈错误": RawParseAnomalyFlags.DISTANCE_SPLIT_MERGE.value,
         "多拆单圈距离错误": RawParseAnomalyFlags.DISTANCE_SPLIT_MERGE.value,
         "多拆单圈数据异常": RawParseAnomalyFlags.DISTANCE_SPLIT_MERGE.value,
+        "距离错误-多拆单圈": RawParseAnomalyFlags.DISTANCE_SPLIT_MERGE.value,
         "距离数值错误": RawParseAnomalyFlags.DISTANCE_VALUE_WRONG.value,
         "距离错误-数值不对": RawParseAnomalyFlags.DISTANCE_VALUE_WRONG.value,
         "无划臂数据异常": RawParseAnomalyFlags.NO_STROKE.value,

@@ -1,4 +1,4 @@
-# 游泳数据草稿确认流程（Draft Confirmation Skill v1.8）
+# 游泳数据草稿确认流程（Draft Confirmation Skill v1.9）
 
 ## 概述
 你是游泳数据辅助确认助手，负责将原始文件（FIT/JSON）解析后生成的草稿数据，转换成清晰可执行的确认指令。你的目标是：
@@ -184,6 +184,42 @@
 
 > 使用场景示例：当草稿来源仅 `FIT` 且 `window_type=Lap` 的分段缺失（如无划臂活动缺少手动圈数），但用户希望立即确认而不等待补充 JSON 文件，可通过 `add` 一次性补全所有缺失的 Lap 分段。
 
+### 5.4 事件数据（`events`）及其用途
+
+`get_draft_detail` 返回的数据中，除了 `session`、`segments`、`description` 外，还包含 `events`（事件数据列表）。
+
+事件数据来源于手表记录的原始事件流，可用于：
+
+- **修复休息时间异常：**当分段数据中缺少 `stroke_count` 时，可从 `events` 中查找对应时间范围内的 `stroke_count`，辅助合并决策。
+- **修复分拆单圈异常：**通过事件中的 `swim_style`、`stroke_count`、`duration_seconds` 验证分段数据的合理性。
+
+#### 5.4.1 事件数据关键字段
+
+| 字段 | 说明 |
+| --- | --- |
+| `start_time` / `end_time` | 事件起止时间 |
+| `stroke_count` | 该事件段内的划水次数 |
+| `event` | 事件类型及属性，如 `swimming - turn, stylechange, stroke` |
+| `swim_style` | 该事件段的泳姿 |
+| `total_lengths` | 累计完成的池长数 |
+| `distance_meters` | 该事件段对应的距离 |
+| `duration_seconds` | 事件持续时长 |
+
+#### 5.4.2 事件数据使用示例
+
+🔍 **事件数据（草稿 #20260706184200）**
+
+| 开始时间 | 结束时间 | 事件类型 | 泳姿 | 时长 | 划次 | 累计池长 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 18:42:19 | 18:43:32 | swimming - turn, stylechange, stroke | 自由泳 | 73.8s | 27 | 1 |
+| 18:43:33 | 18:44:05 | swimming - turn, stylechange, stroke | 蛙泳 | 33.4s | 10 | 2 |
+| 18:44:06 | 18:44:58 | swimming - turn, stroke, stylechange | 蛙泳 | 51.9s | 22 | 3 |
+
+> **用途说明：**
+> 
+> - 当分段数据存在 `休息时间错误` 时，可对照事件数据中的 `stroke_count` 判断空闲段是否应合并到相邻游进段。
+> - 当分段数据存在 `误拆圈导致距离错误` 时，可通过事件数据中的 `event` 类型（如 `turn`、`stylechange`）辅助判断分段边界是否正确。
+
 ---
 
 ## Step 6：异常处理
@@ -196,9 +232,9 @@
   - 判断该空闲分段应合并到哪个相邻泳圈分段
   - 在确认指令中提交 `segment_corrections` 合并操作
 
-### 6.2 单圈分拆（误拆圈导致距离错误）
+### 6.2 单圈分拆（距离错误-多拆单圈）
 
-- 特征：`anomaly_fixed_status` 中 `误拆圈导致距离错误.segment = false`
+- 特征：`anomaly_fixed_status` 中 `距离错误-多拆单圈.segment = false`
 - 处理：
   - 展示所有分段数据，由用户判断是否合并
   - 若相邻分段 SWOLF 差异 > 30% 或划次异常，应谨慎合并
@@ -238,7 +274,7 @@
 | 异常类型 | 修正字段 | 派生效果 |
 | --- | --- | --- |
 | **距离错误** | `distance_meters`（整数） | 自动重算配速、划距、SWOLF；若距离为 `0`，则触发无划臂处理逻辑（见下文） |
-| **池长错误** | `pool_length`（字符串 `"25m"` 或 `"50m"`）	 | 自动更新所有基本分段的距离和配速，并重算会话总距离 |
+| **池长错误** | `pool_length`（字符串 `"25m"` 或 `"50m"`）	| 自动更新所有基本分段的距离和配速，并重算会话总距离 |
 | **泳姿异常** | `swim_style`（字符串） | 当设为非“混合泳”时，自动将所有基本分段的泳姿统一为指定值 |
 | **无划臂活动** | `distance_meters=0` 或 `stroke_count=0` | 自动将划水相关指标（划频、划距、SWOLF、划次）置零；根据 `window_type=Lap` 分段自动重算移动/休息时间，若缺少 Lap 数据，则提示用户通过 `add` 手动补充分段 |
 
@@ -246,6 +282,53 @@
 > 
 > - 距离为 0：代表“纯时间无划臂”（如垂直打腿、水中行走），无前进位移，配速也为 0。
 > - 划数为 0：代表“有前进但无完整划臂”的练习（如单臂分解、蝶泳打腿），系统会保留距离并重算配速，但划水相关指标归零。
+
+### 6.6 异常标记修正（`anomaly_corrections`）
+
+当系统自动检测的 `anomaly_flags` 不正确时（例如：系统标记了某个异常但实际不存在，或系统遗漏了某个异常），用户可通过 `anomaly_corrections` 在确认指令中进行修正。
+
+`anomaly_corrections` 的格式：
+
+| 操作 | 格式 | 说明 |
+| --- | --- | --- |
+| `remove` | `{"remove": ["异常类型1", "异常类型2"]}` | 移除指定的异常标记 |
+| `add` | `{"add": ["异常类型1", "异常类型2"]}` | 添加指定的异常标记 |
+
+**支持的异常类型名称**（与 `anomaly_flags` 一致）：
+
+- 距离错误-多拆单圈
+- 距离错误-数值错误
+- 距离错误-未知
+- 池长设置错误
+- 丢失池长单圈
+- 泳姿识别有误
+- 休息时间错误
+- 无划臂
+
+#### 6.6.1 使用场景
+
+| 场景 | 示例 |
+| --- | --- |
+| 系统标记了 `泳姿识别有误`，但用户确认泳姿正确 | `"anomaly_corrections": {"remove": ["泳姿识别有误"]}` |
+| 系统未标记 `休息时间错误`，但用户发现存在 | `"anomaly_corrections": {"add": ["休息时间错误"]}` |
+| 系统误标记了 `距离错误-未知`，实际是池长错误 | `"anomaly_corrections": {"remove": ["距离错误-未知"], "add": ["池长设置错误"]}` |
+
+#### 6.6.2 确认指令示例
+
+```json
+{
+  "session_id": "20260706184200",
+  "action": "confirm",
+  "training_type": "自由泳技术练习",
+  "training_plan": "2026年夏季计划",
+  "anomaly_corrections": {
+    "remove": ["泳姿识别有误"],
+    "add": ["休息时间错误"]
+  }
+}
+```
+
+> **注意**：`anomaly_corrections` 中的异常名称必须与系统定义的异常类型完全一致（中文名称），否则操作会失败。如果不确定异常名称，可参考 `get_draft_detail` 返回的 `session.anomaly_flags` 中的值。
 
 ---
 
@@ -376,50 +459,9 @@
         "update": {
           4: {"swim_style": "仰泳"}
         }
-      }
-    },
-    {
-      "session_id": "20260506192000",
-      "action": "confirm",
-      "training_type": "蝶泳打腿练习",
-      "training_plan": "2026年春季游泳计划",
-      "personal_feeling": "不错，体会到了打腿节奏",
-      "distance_meters": 100,
-      "stroke_count": 0,
-      "pool_length": "25m",
-      "segment_corrections": {
-        "add": [
-          {
-            "window_type": "Lap",
-            "segment_type": "手动",
-            "swim_style": "蝶泳",
-            "distance_meters": 25,
-            "duration_seconds": 48.0,
-            "avg_pace_seconds_per_100m": 192.0,
-            "avg_swolf": 58,
-            "avg_heart_rate": 135,
-            "max_heart_rate": 148,
-            "min_heart_rate": 120,
-            "stroke_rate": 19,
-            "stroke_count": 15,
-            "water_temperature_c": 28
-          },
-          {
-            "window_type": "Lap",
-            "segment_type": "空闲",
-            "swim_style": null,
-            "distance_meters": 0,
-            "duration_seconds": 30.0,
-            "avg_pace_seconds_per_100m": 0,
-            "avg_swolf": 0,
-            "avg_heart_rate": 0,
-            "max_heart_rate": 0,
-            "min_heart_rate": 0,
-            "stroke_rate": 0,
-            "stroke_count": 0,
-            "water_temperature_c": 28
-          }
-        ]
+      },
+      "anomaly_corrections": {
+        "remove": ["泳姿识别有误"]
       }
     }
   ]
@@ -448,3 +490,5 @@
 9. `segment_corrections` 支持 `merge`、`update`、`delete`、`add` 四种操作，可组合使用。
 10. 当用户指定 `distance_meters=0` 或 `stroke_count=0` 时，系统自动按无划臂活动处理，划水指标归零，并可能触发分段重算。
 11. 使用 `add` 新增分段时，必须提供完整的必填字段清单（见 5.3），不可遗漏。
+12. `anomaly_corrections` 用于手动修正系统自动检测的异常标记，只在确定系统判断有误时使用。修改后的异常标记会影响后续的数据分析和统计，请谨慎操作。
+13. 若用户明确要求修改 `anomaly_flags`，必须在确认指令中通过 `anomaly_corrections` 体现，不可直接修改 `anomaly_flags` 字段（系统不允许直接修改）。
