@@ -390,7 +390,7 @@ class FileConfirmService:
             if flag in anomaly_flag_status:
                 del anomaly_flag_status[flag]
         for flag in add_flags:
-            anomaly_flag_status[flag] = {k: True for k in anomaly_flag_status.get(flag, {})}
+            anomaly_flag_status[flag] = {"session": True, "segment": True}
         updated_flags = (current_flags - remove_flags) | add_flags
         raw_session.anomaly_flags = list(updated_flags) if updated_flags else None
         raw_session.anomaly_fixed_status = anomaly_flag_status
