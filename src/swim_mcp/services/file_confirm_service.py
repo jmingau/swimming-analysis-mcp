@@ -827,7 +827,8 @@ def _check_segment_add_info(add_info: list) -> set:
         if not isinstance(segment, dict):
             raise ValueError("segment_corrections.add 的 segment 必须为字典")
         _fields_in_segment = set(segment.keys())
-        if valid_fields != _fields_in_segment:
+        missing_fields = valid_fields - _fields_in_segment
+        if missing_fields:
             raise ValueError(f"segment_corrections.add 的 segment 字段映射中缺失必要字段：{valid_fields - _fields_in_segment}")
             
     return set()
