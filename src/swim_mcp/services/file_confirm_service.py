@@ -450,11 +450,7 @@ class FileConfirmService:
         if 'update' in normalized:
             for seg_id, data in normalized['update'].items():
                 seg_id = int(seg_id)
-                update_values = {
-                    k: self._parse_datetime(v) if k in {'start_time', 'end_time'} else v
-                    for k, v in data.items()
-                }
-                collected_updates.setdefault(seg_id, {}).update(update_values)
+                collected_updates.setdefault(seg_id, {}).update(data)
 
         # ── 3. 收集 merge（返回合并结果 + 被删的其他 ID）───────────
         if 'merge' in normalized:
@@ -484,10 +480,6 @@ class FileConfirmService:
                     del _new['segment_id']
                 _new['file_id'] = [0]
                 _new['source_type'] = ['MANUAL']
-                _new = {
-                    k: self._parse_datetime(v) if k in {'start_time', 'end_time'} else v
-                    for k, v in _new.items()
-                }
                 collected_adds.append(_new)
 
         # ── 6. 一次性执行 ─────────────────────────────────────────
@@ -771,6 +763,25 @@ def _load_segments(db_session, session_id: str, ids: list=[]) -> list[dict]:
             segments.append(r.to_dict(time_format=None))
         return segments
 
+
+def _parse_datetime(value):
+    """
+    解析日期时间字段
+    """
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value
+    text = str(value).strip()
+    try:
+        return datetime.fromisoformat(text)
+    except ValueError:
+        try:
+            return datetime.strptime(text, "%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            raise ValueError(f"无法解析日期时间字段: {text}")
+            
+
 def _check_segment_update_info(update_info: dict) -> set:
     """
     检查分段更新信息的格式
@@ -796,9 +807,11 @@ def _check_segment_update_info(update_info: dict) -> set:
         
         if not isinstance(fields, dict):
             raise ValueError(f"segment_corrections.update 的字段映射必须是字典，但实际为：{fields}")
-        for field in fields:
+        for field, val in fields.items():
             if field not in valid_fields:
                 raise ValueError(f"segment_corrections.update 的字段映射中包含无效字段：{field}")
+            if field in ("start_time", "end_time"):
+                fields[field] = _parse_datetime(val)
         normalize[seg_id] = fields
         segment_ids.add(seg_id)
     update_info.clear()
@@ -823,13 +836,15 @@ def _check_segment_add_info(add_info: list) -> set:
     if not isinstance(add_info, list):
         raise ValueError("segment_corrections.add 必须为 segment 的列表")
     valid_fields = RawDataSwimSegment.valid_confirm_add_fields()
-    for segment in add_info:
+    for i, segment in enumerate(add_info):
         if not isinstance(segment, dict):
             raise ValueError("segment_corrections.add 的 segment 必须为字典")
         _fields_in_segment = set(segment.keys())
         missing_fields = valid_fields - _fields_in_segment
         if missing_fields:
             raise ValueError(f"segment_corrections.add 的 segment 字段映射中缺失必要字段：{valid_fields - _fields_in_segment}")
+        add_info[i] = {k: _parse_datetime(v) if k in ("record_date", "start_time", "end_time") else v
+                       for k, v in segment.items()}
             
     return set()
             
