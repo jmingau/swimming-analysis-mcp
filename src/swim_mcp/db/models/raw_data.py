@@ -238,6 +238,7 @@ class RawDataSwimSegment(RawData):
         return {
             'session_id',
             'record_date',
+            'segment_number',
             'window_type',
             'segment_type',
             'swim_style',

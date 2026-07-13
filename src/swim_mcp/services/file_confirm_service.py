@@ -629,11 +629,11 @@ class FileConfirmService:
 
         # ----- 极值 -----
         max_heart_rate = max(
-            (r["max_heart_rate"] for r in rows if "max_heart_rate" in r),
+            (r["max_heart_rate"] for r in rows if r.get("max_heart_rate") is not None),
             default=None
         )
         min_heart_rate = min(
-            (r["min_heart_rate"] for r in rows if "min_heart_rate" in r),
+            (r["min_heart_rate"] for r in rows if r.get("min_heart_rate") is not None),
             default=None
         )
 
