@@ -1031,6 +1031,7 @@ def _expand_confirmation_by_metric(db_session: Session,
     distance_meters_corr = confirmation.get('distance_meters')
     moving_time_corr = confirmation.get('moving_time')
     stroke_count_corr = confirmation.get('stroke_count')
+    avg_pace_seconds_per_100m = confirmation.get('avg_pace_seconds_per_100m')
     if distance_meters_corr is None and moving_time_corr is None and stroke_count_corr is None:
         return
     
@@ -1058,7 +1059,8 @@ def _expand_confirmation_by_metric(db_session: Session,
         num_active_lengths = int(distance_meters / pool_length_value)
         confirmation['num_active_lengths'] = num_active_lengths
         confirmation['rest_time'] = round(raw_session.duration_seconds - moving_time, 2)
-        confirmation['avg_pace_seconds_per_100m'] = get_avg_pace_per_100m(moving_time, distance_meters) or 0
+        if avg_pace_seconds_per_100m is None:
+            confirmation['avg_pace_seconds_per_100m'] = get_avg_pace_per_100m(moving_time, distance_meters) or 0
         confirmation['stroke_distance_cm'] = get_avg_stroke_distance_cm(distance_meters, stroke_count) or 0
         confirmation['stroke_rate'] = get_avg_stroke_rate(stroke_count, moving_time)
         confirmation['avg_swolf'] = get_avg_swolf(stroke_count, moving_time, num_active_lengths) or 0
@@ -1072,6 +1074,7 @@ def _expand_confirmation_by_no_stroke(db_session: Session,
     """
     distance_meters = confirmation.get('distance_meters', raw_session.distance_meters)
     moving_time = confirmation.get('moving_time')
+    avg_pace_seconds_per_100m = confirmation.get('avg_pace_seconds_per_100m')
     swim_style = confirmation.get('swim_style', raw_session.swim_style)
     confirmation['num_active_lengths'] = 0
     confirmation['stroke_distance_cm'] =  0
@@ -1105,7 +1108,8 @@ def _expand_confirmation_by_no_stroke(db_session: Session,
                 confirmation['moving_time'] = moving_time
 
             confirmation['rest_time'] = round(raw_session.duration_seconds - moving_time,2)
-            confirmation['avg_pace_seconds_per_100m'] = get_avg_pace_per_100m(moving_time, distance_meters) or 0
+            if avg_pace_seconds_per_100m is None:
+                confirmation['avg_pace_seconds_per_100m'] = get_avg_pace_per_100m(moving_time, distance_meters) or 0
             return
         lap_segment_df = pd.DataFrame(lap_segments)
         lap_segment_df.set_index('segment_id', inplace=True) 
@@ -1231,7 +1235,8 @@ def _expand_confirmation_by_no_stroke(db_session: Session,
                 segment_corrections['delete'].extend(list(del_segment_ids))
         confirmation['segment_corrections'] = segment_corrections
     
-    confirmation['avg_pace_seconds_per_100m'] = get_avg_pace_per_100m(moving_time, distance_meters) or 0
+    if avg_pace_seconds_per_100m is None:
+        confirmation['avg_pace_seconds_per_100m'] = get_avg_pace_per_100m(moving_time, distance_meters) or 0
 
 
 def _extract_swim_style(swim_style: str) -> str|None:

@@ -1290,7 +1290,7 @@ def _fix_anomaly_error_distance(swim_session: dict, swim_segment: list[dict],
     
     session_data = swim_session.copy()
     segment_distance_sum = sum(seg.get('distance_meters', 0) for seg in swim_segment if seg.get('segment_type') == SegmentTypeEnum.BASIC.value)
-    if segment_distance_sum != session_data['distance_meters']:
+    if segment_distance_sum > session_data['distance_meters']:
         session_data['distance_meters'] = segment_distance_sum
     session_data['avg_pace_seconds_per_100m'] = get_avg_pace_per_100m(
         session_data['moving_time'], session_data['distance_meters'])
@@ -1787,7 +1787,7 @@ def _extract_swim_interval_info(text):
         tuple: (组数(int), 数值(int), 单位(str or None))
         若未匹配到合法模式，返回 None
     """
-    pattern = r'([1-9])\s*[x×]\s*(\d+)([米秒])?'
+    pattern = r'([1-9]{1,})\s*[x×]\s*(\d+)([米秒])?'
     match = re.search(pattern, text)
     if not match:
         return None
