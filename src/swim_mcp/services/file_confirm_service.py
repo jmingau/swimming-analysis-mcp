@@ -1030,6 +1030,7 @@ def _expand_confirmation_by_metric(db_session: Session,
     """
     distance_meters_corr = confirmation.get('distance_meters')
     moving_time_corr = confirmation.get('moving_time')
+    rest_time_corr = confirmation.get('rest_time')
     stroke_count_corr = confirmation.get('stroke_count')
     avg_pace_seconds_per_100m = confirmation.get('avg_pace_seconds_per_100m')
     if distance_meters_corr is None and moving_time_corr is None and stroke_count_corr is None:
@@ -1039,6 +1040,8 @@ def _expand_confirmation_by_metric(db_session: Session,
         raise ValueError(f"修正内容中distance_meters 必须为正数，但实际为：{distance_meters_corr}")
     if moving_time_corr is not None and moving_time_corr <= 0:
         raise ValueError(f"修正内容中moving_time 必须为非零正数，但实际为：{moving_time_corr}")
+    if rest_time_corr is not None and rest_time_corr < 0:
+        raise ValueError(f"修正内容中rest_time 必须为正数，但实际为：{rest_time_corr}")
     if stroke_count_corr is not None and stroke_count_corr < 0:
         raise ValueError(f"修正内容中stroke_count 必须为正数，但实际为：{stroke_count_corr}")
     
@@ -1049,7 +1052,15 @@ def _expand_confirmation_by_metric(db_session: Session,
         _expand_confirmation_by_no_stroke(db_session, raw_session, confirmation)
     else:
         # 正常活动
-        moving_time = moving_time_corr or raw_session.moving_time
+        if moving_time_corr is None and rest_time_corr is None:
+            moving_time = raw_session.moving_time
+            rest_time = raw_session.rest_time
+        elif moving_time_corr is None:
+            moving_time = round(raw_session.duration_seconds - rest_time_corr, 2)
+            rest_time = rest_time_corr
+        else:
+            moving_time = moving_time_corr
+            rest_time = round(raw_session.duration_seconds - moving_time, 2)
         distance_meters = distance_meters_corr if distance_meters_corr is not None else raw_session.distance_meters
         stroke_count = stroke_count_corr if stroke_count_corr is not None else raw_session.stroke_count
         pool_length = confirmation.get('pool_length', raw_session.pool_length)
@@ -1057,8 +1068,9 @@ def _expand_confirmation_by_metric(db_session: Session,
             pool_length = pool_length.value
         pool_length_value = int(str(pool_length).replace("m", ""))
         num_active_lengths = int(distance_meters / pool_length_value)
-        confirmation['num_active_lengths'] = num_active_lengths
-        confirmation['rest_time'] = round(raw_session.duration_seconds - moving_time, 2)
+        if confirmation.get('num_active_lengths') is None and stroke_count > 0:
+            confirmation['num_active_lengths'] = num_active_lengths
+        confirmation['rest_time'] = rest_time
         if avg_pace_seconds_per_100m is None:
             confirmation['avg_pace_seconds_per_100m'] = get_avg_pace_per_100m(moving_time, distance_meters) or 0
         confirmation['stroke_distance_cm'] = get_avg_stroke_distance_cm(distance_meters, stroke_count) or 0
@@ -1076,7 +1088,6 @@ def _expand_confirmation_by_no_stroke(db_session: Session,
     moving_time = confirmation.get('moving_time')
     avg_pace_seconds_per_100m = confirmation.get('avg_pace_seconds_per_100m')
     swim_style = confirmation.get('swim_style', raw_session.swim_style)
-    confirmation['num_active_lengths'] = 0
     confirmation['stroke_distance_cm'] =  0
     confirmation['stroke_rate'] = 0
     confirmation['avg_swolf'] = 0
@@ -1234,7 +1245,7 @@ def _expand_confirmation_by_no_stroke(db_session: Session,
             elif segment_corrections.get('delete'):
                 segment_corrections['delete'].extend(list(del_segment_ids))
         confirmation['segment_corrections'] = segment_corrections
-    
+    confirmation['num_active_lengths'] = active_len
     if avg_pace_seconds_per_100m is None:
         confirmation['avg_pace_seconds_per_100m'] = get_avg_pace_per_100m(moving_time, distance_meters) or 0
 

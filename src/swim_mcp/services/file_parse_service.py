@@ -1102,6 +1102,7 @@ def _fix_anomaly_no_stroke(swim_session: dict, swim_segment: list[dict],
     session_data = swim_session.copy()
     training_flag = swim_session.get("training_flag")
     segment_df = pd.DataFrame(swim_segment)
+    segment_df['duration_seconds'] = segment_df['duration_seconds'].astype(float)
 
     if training_flag in (RawParseTrainingFlags.NO_STROKE.value,
                             RawParseTrainingFlags.SINGLE_STROKE.value):

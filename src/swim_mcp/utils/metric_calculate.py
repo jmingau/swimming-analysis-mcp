@@ -199,6 +199,8 @@ def get_avg_swolf(total_strokes: int, total_moving_sec: float, pool_length_nums:
     """
     if pool_length_nums <= 0:
         return None
+    if total_strokes <= 0:
+        return None
     return round((total_strokes + total_moving_sec)/pool_length_nums)
 
 
