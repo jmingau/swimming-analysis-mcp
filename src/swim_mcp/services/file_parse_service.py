@@ -1627,9 +1627,9 @@ def _fix_anomaly_rest_time_wrong(swim_session: dict, swim_segment: list[dict],
     - 池长单圈数据：单圏时长、单圏配速、划频、SWOLF、划水次数和心率。
 
     这里只对简单情况的分段做处理，直接读取验证函数（_validate_anomaly_rest_time）产出的 adjust_info 执行修正。
-    仅处理 merge_groups 中定义的简单合并（首/尾空闲合并到相邻基本分段）。
+    仅处理 merge_groups 中定义的简单合并（首/尾空闲合并到相邻基本分段，以及只有一个中间空闲合并到相邻基本分段）。
 
-    复杂情况这里不做处理，交给大模型或人工处理。
+    其他复杂情况这里不做处理，交给大模型或人工处理。
     注意：
     - 分段的总划水次数不大于会话记录的划水次数。
     - 虽然间隔练习也有可能出现休息时间异常的情况（每个间隔中出现），但处理比较复杂，验证程序是没有处理的，所以这里不做处理。
@@ -1683,8 +1683,7 @@ def _fix_anomaly_rest_time_wrong(swim_session: dict, swim_segment: list[dict],
     # 处理合并分段
     for group in merge_groups:
         need_human_merge = group['need_human_merge']
-        position = group['position']
-        if need_human_merge or position == 'middle':
+        if need_human_merge:
             segemtn_fixed_status.append(False)
             continue
         indexes = group['index_groups']
@@ -1941,6 +1940,8 @@ def _validate_anomaly_rest_time(swim_session: Dict[str, Any],
             'merge_groups': []  # 列表，元素为 dict 有可能需要修正合并的分段信息
         }
         has_anomaly = False
+        session_data = swim_session.copy()
+        segments_data = swim_segments.copy()
 
         # 先去处理条件3 和 条件4，在处理3时有可能会改变池长分段数，要求swim_events 存在事件数据
         if swim_events:
@@ -1948,6 +1949,7 @@ def _validate_anomaly_rest_time(swim_session: Dict[str, Any],
             events_df['event_timestamp'] = pd.to_datetime(events_df['event_timestamp']) 
             middle_indices_start_at = 0
             middle_indices_end_at = len(idle_indices)
+            middle_merge_candidate = poollength_seg_df['duration_seconds']
 
             # ---- 条件3：开始空闲异常 ----
             first_idle_idx = idle_indices[0]
@@ -1983,23 +1985,27 @@ def _validate_anomaly_rest_time(swim_session: Dict[str, Any],
                     # 不直接使用stroke_count，因为担心基本分段有可能会在多出一个从空闲中取得的划数
                     end_time = new_first_idle_row['end_time']
                     merge_stroke_count = _count_idle_strokes(events_df, end_time, first_basic_row['end_time'])
-                    tail_stroke_count = merge_stroke_count - int(first_basic_row['stroke_count'])
+                    first_stroke_count = merge_stroke_count - int(first_basic_row['stroke_count'])
+                    if first_stroke_count < 0:
+                        first_stroke_count = 0
                     poollength_seg_df.loc[first_idle_idx, 'start_time'] = end_time
-                    poollength_seg_df.loc[first_idle_idx, 'stroke_count'] = tail_stroke_count if tail_stroke_count > 0 else 0
+                    poollength_seg_df.loc[first_idle_idx, 'stroke_count'] = first_stroke_count
                     poollength_seg_df.loc[first_idle_idx, 'duration_seconds'] = tail_seconds
                     # 合并池长分段，并重置排序
                     poollength_seg_df = pd.concat([new_first_idle_row.to_frame().T, poollength_seg_df])
                     poollength_seg_df = poollength_seg_df.sort_values(by=['start_time']).reset_index(drop=True)
                     poollength_seg_df['segment_number'] = range(1, len(poollength_seg_df)+1)
+                    middle_merge_candidate = poollength_seg_df['duration_seconds']
                     idle_mask = poollength_seg_df['segment_type'] == SegmentTypeEnum.IDLE.value
                     idle_indices = poollength_seg_df.index[idle_mask].tolist()
                     middle_indices_start_at = 2
                     middle_indices_end_at = len(idle_indices)
+                    index_groups = [poollength_seg_df.index[1], poollength_seg_df.index[2]]
                     adjust_info['merge_groups'].append({'position': 'head',
-                                                        'index_groups': [poollength_seg_df.index[1], 
-                                                                         poollength_seg_df.index[2]],
+                                                        'index_groups': index_groups,
                                                         'need_human_merge': False})
                     adjust_info['total_adjust_seconds'] += tail_seconds
+                    middle_merge_candidate[poollength_seg_df.index[2]] = middle_merge_candidate.loc[index_groups].sum()
                     anomaly_flags.add(RawParseAnomalyFlags.REST_TIME_ERROR.value)
                     has_anomaly = True
 
@@ -2020,25 +2026,50 @@ def _validate_anomaly_rest_time(swim_session: Dict[str, Any],
                     merge_stroke_count = _count_idle_strokes(events_df, last_basic_row['start_time'], last_idle_row['end_time'])
                     tail_seconds = round(float(last_idle_row['duration_seconds']),2)
                     tail_stroke_count = merge_stroke_count - int(last_basic_row['stroke_count'])
-                    poollength_seg_df.loc[last_idle_idx, 'stroke_count'] = tail_stroke_count if tail_stroke_count > 0 else 0
+                    if tail_stroke_count < 0:
+                        tail_stroke_count = 0
+                    poollength_seg_df.loc[last_idle_idx, 'stroke_count'] = tail_stroke_count
                     poollength_seg_df.loc[last_idle_idx, 'avg_swolf'] = round(tail_stroke_count + tail_seconds)
+                    index_groups = [last_basic_idx, last_idle_idx]
                     adjust_info['merge_groups'].append({'position': 'tail',
-                                                        'index_groups': [last_basic_idx, last_idle_idx],
+                                                        'index_groups': index_groups,
                                                         'need_human_merge': False})
                     adjust_info['total_adjust_seconds'] += tail_seconds
+                    middle_merge_candidate[last_basic_idx] = middle_merge_candidate.loc[index_groups].sum()
                     anomaly_flags.add(RawParseAnomalyFlags.REST_TIME_ERROR.value)
                     has_anomaly = True
 
             # ---- 条件2：中间空闲异常 ----
             if middle_indices := idle_indices[middle_indices_start_at:middle_indices_end_at]:
-                middle_seconds = round(poollength_seg_df.loc[middle_indices, 'duration_seconds'].sum(), 2)
-                adjust_info['merge_groups'].append({'position': 'middle','index_groups': [],'need_human_merge': True})
+                middle_seconds = round(float(poollength_seg_df.loc[middle_indices, 'duration_seconds'].sum()), 2)
+                index_groups = []
+                need_human_merge = True
+                if len(middle_indices) == 1:
+                    mid_idx = middle_indices[0]
+                    merge_idx = middle_merge_candidate.loc[[mid_idx-1, mid_idx+1]].idxmin()
+                    if merge_idx < mid_idx:
+                        # 合并到前一个基本，空闲在后
+                        count_idle_strokes_param = [events_df, poollength_seg_df.loc[merge_idx, 'start_time'],
+                                                     poollength_seg_df.loc[mid_idx, 'end_time']]
+                    else:
+                        # 合并到后一个基本，空闲在前
+                        count_idle_strokes_param = [events_df, poollength_seg_df.loc[mid_idx, 'start_time'], 
+                                                    poollength_seg_df.loc[merge_idx, 'end_time']]
+                    merge_stroke_count = _count_idle_strokes(*count_idle_strokes_param)
+                    mid_stroke_count = merge_stroke_count - int(poollength_seg_df.loc[merge_idx, 'stroke_count'])
+                    if mid_stroke_count < 0:
+                        mid_stroke_count = 0
+                    poollength_seg_df.loc[mid_idx, 'stroke_count'] = mid_stroke_count
+                    poollength_seg_df.loc[mid_idx, 'avg_swolf'] = round(mid_stroke_count + middle_seconds)
+                    index_groups = [mid_idx, merge_idx]
+                    need_human_merge = False
+                adjust_info['merge_groups'].append({'position':'middle', 'index_groups':index_groups, 
+                                                    'need_human_merge':need_human_merge})
                 adjust_info['total_adjust_seconds'] += float(middle_seconds)
                 anomaly_flags.add(RawParseAnomalyFlags.REST_TIME_ERROR.value)
                 has_anomaly = True
 
         # 组装最终分段数据（池长分段 + 非池长分段）
-        session_data = swim_session.copy()
         if has_anomaly:
             anomaly_fixed_status[RawParseAnomalyFlags.REST_TIME_ERROR.value] = {
                 'session': False,
@@ -2047,15 +2078,14 @@ def _validate_anomaly_rest_time(swim_session: Dict[str, Any],
             }
             session_data['anomaly_flags'] = list(anomaly_flags)
             session_data['anomaly_fixed_status'] = anomaly_fixed_status
-
-        non_poollength_df = segments_df[~poollength_seg_mask]
-        final_segments_df = pd.concat([poollength_seg_df, non_poollength_df], ignore_index=True)
-        final_segments_df = final_segments_df.replace({np.nan: None, pd.NaT: None})
-        segments_data = final_segments_df.to_dict(orient='records')
+            non_poollength_df = segments_df[~poollength_seg_mask]
+            final_segments_df = pd.concat([poollength_seg_df, non_poollength_df], ignore_index=True)
+            final_segments_df = final_segments_df.replace({np.nan: None, pd.NaT: None})
+            segments_data = final_segments_df.to_dict(orient='records')
 
         return session_data, segments_data
-        
-    return swim_session, swim_segments
+    
+    return swim_session, swim_segments 
 
 
 def _split_and_count_event_strokes(event_df: pd.DataFrame, 
