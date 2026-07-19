@@ -741,10 +741,6 @@ class FitRawFileParser(RawFileParser):
             if raw_active_lengths != num_active_lengths:
                 anomaly_flags.add(RawParseAnomalyFlags.MISS_ACTIVE_LENGTH.value)
 
-            if session_data.get("training_flag") == RawParseTrainingFlags.CONTINUOUS.value:
-                if session_data.get("rest_time") > 10:
-                    anomaly_flags.add(RawParseAnomalyFlags.REST_TIME_ERROR.value)
-
         swim_style = session_data.get("swim_style")
         if swim_style is None:
             anomaly_flags.add(RawParseAnomalyFlags.STROKE_MISMATCH.value)
@@ -756,7 +752,7 @@ class FitRawFileParser(RawFileParser):
         获取训练标志，解析器只做可以准确识别训标志是否有划臂：
         1. 检测是否有划臂练习
         2. 否就返回无划臂
-        3. 返回可确定的一种持续游条件是：num_laps <= 1
+        3. 有一个可确定是持续游的条件：就是只有池长分段数据，以及在基本分段中间没有任何的空闲分段，首尾空闲分段排除
         4. 是返回None，交给之后服务去处理，这里就不再执行复杂逻辑处理
         
         Args:
@@ -771,16 +767,20 @@ class FitRawFileParser(RawFileParser):
         if pool_length is None:
             return RawParseTrainingFlags.NO_STROKE.value
         else:
-            if len(raw_length) <=0:
+            length = len(raw_length)
+            if length <=0:
                 return RawParseTrainingFlags.NO_STROKE.value
-        
-        # 有划臂练习，再去检测是否持续练习
-        num_laps = raw_session.get("num_laps")
-        if num_laps <= 1:
-            # 持续练习
-            return RawParseTrainingFlags.CONTINUOUS.value
-        
-        return None
+            else:
+                start = 0
+                if raw_length[start].get("length_type", '').lower() == 'idle':
+                    start += 1
+                if raw_length[length-1].get("length_type", '').lower() == 'idle':
+                    length -= 1
+                for i in range(start, length):
+                    if raw_length[i].get("length_type", '').lower() == 'idle':
+                        return None
+                
+                return RawParseTrainingFlags.CONTINUOUS.value
 
 
 class JsonRawFileParser(RawFileParser):
@@ -954,7 +954,7 @@ class JsonRawFileParser(RawFileParser):
         - 无划臂练习：没有基本池长单圏数据
         - 间歇练习：有基本池长单圏数据，如果手表有选择“间歇训练”计划，那它认为是间歇练习，
           如没有选择“间歇训练”计划，判断是否设置了按时间做自动分圏，有设置那可以认为是间歇练习
-        - 可确定的持续游：有基本池长单圏数据，缺失手动单圏和自动分圏数据，间歇圏数<=1，
+        - 可确定的持续游：有基本池长单圏数据，缺失手动单圏和自动分圏数据，间歇圏数<=1，以及没有暂停时间，
           虽然是自动距离分圏很大情况是持续游，但为了避免错误，这里不处理。
         
         Args:
@@ -970,6 +970,7 @@ class JsonRawFileParser(RawFileParser):
         if not pool_lengths:
             return RawParseTrainingFlags.NO_STROKE.value
         else:
+            pause_time = session_data.get("pause_time")
             num_laps = len(window_datas[RawSegmentWindowTypeEnum.LAP.value])
             num_autolap = len(window_datas[RawSegmentWindowTypeEnum.AUTOLAP.value])
             num_interval = len(window_datas[RawSegmentWindowTypeEnum.INTERVAL.value])
@@ -980,7 +981,7 @@ class JsonRawFileParser(RawFileParser):
             duration = autolap_setting.get("Duration")
             if enabled and duration:
                 return RawParseTrainingFlags.REPETITION.value
-            if num_interval <= 1 and num_laps == 0 and num_autolap == 0:
+            if num_interval <= 1 and num_laps == 0 and num_autolap == 0 and not pause_time:
                 # 可确定的持续游
                 return RawParseTrainingFlags.CONTINUOUS.value
 
@@ -992,7 +993,6 @@ class JsonRawFileParser(RawFileParser):
         1. 距离错误-数值不对
         2. 泳姿识别有误
         3. 无划臂
-        4. 休息时间错误（持续游）
 
         Args:
             session_data: 已处理的会话信息
@@ -1010,10 +1010,6 @@ class JsonRawFileParser(RawFileParser):
             active_length_distance = pool_lengths * pool_length
             if active_length_distance > distance:
                 anomaly_flags.add(RawParseAnomalyFlags.ERROR_DISTANCE.value)
-
-            if session_data.get("training_flag") == RawParseTrainingFlags.CONTINUOUS.value:
-                if session_data.get("rest_time") > 10:
-                    anomaly_flags.add(RawParseAnomalyFlags.REST_TIME_ERROR.value)
 
         swim_style = session_data.get("swim_style")
         if swim_style is None:

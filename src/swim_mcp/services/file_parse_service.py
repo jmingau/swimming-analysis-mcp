@@ -21,6 +21,7 @@ from collections.abc import Iterable
 import pandas as pd
 import numpy as np
 import re
+import os
 from sqlalchemy.orm import Session
 
 from ..db.models import (RawDataFileMetadata, DimTrainingPlans, RawDataSwimSession,
@@ -259,6 +260,9 @@ class FileParseService:
                 swim_heart_rate_zones = fit_data.swim_heart_rate_zones or json_data.swim_heart_rate_zones
                 swim_samples = fit_data.swim_samples or json_data.swim_samples
                 swim_events = json_data.swim_events
+
+                # 做错误编程修复，只有在双源情况下才做错误修复
+                swim_session, swim_segments = self._fix_anomaly_datas(swim_session, swim_segments, swim_events)
             elif fit_data:
                 swim_session = self._merge_swim_session({RawFileTypeEnum.FIT.value: fit_data.swim_session}, False)
                 swim_segments = self._merge_swim_segments({
@@ -277,8 +281,6 @@ class FileParseService:
                 swim_events = json_data.swim_events
             else:
                 continue
-            #做错误编程修复
-            swim_session, swim_segments = self._fix_anomaly_datas(swim_session, swim_segments, swim_events)
 
             merged_results.session_ids.add(swim_session['session_id'])
             merged_results.file_ids[swim_session['session_id']] = set(swim_session['file_id'])
@@ -367,18 +369,6 @@ class FileParseService:
                             'session': False,
                             'segment': False,
                         }
-                elif training_flag in [RawParseTrainingFlags.CONTINUOUS.value, 
-                                       RawParseTrainingFlags.WARM_UP.value,
-                                       RawParseTrainingFlags.COOL_DOWN.value]:
-                    # 持续游，再来判断休息时间异常情况
-                    if RawParseAnomalyFlags.REST_TIME_ERROR.value not in new_anomaly_flags:
-                        # 这里只做简单阀值判断，如果休息时间超过10秒，则认为有错误
-                        if swim_session['rest_time'] > 10:
-                            new_anomaly_flags.add(RawParseAnomalyFlags.REST_TIME_ERROR.value)
-                            new_anomaly_fixed_status[RawParseAnomalyFlags.REST_TIME_ERROR.value] = {
-                                'session': False,
-                                'segment': False,
-                            }
 
                 swim_session['training_flag'] = training_flag
 
@@ -420,8 +410,12 @@ class FileParseService:
                             else:
                                 _temp_anomaly_flags.add(RawParseAnomalyFlags.DISTANCE_UNKNOWN.value)
                         else:
-                            # 这情况属于"距离错误-数值不对"的异常，虽JSON解析时已经标记了，这里也做多一次标记
-                            _temp_anomaly_flags.add(RawParseAnomalyFlags.DISTANCE_VALUE_WRONG.value)
+                            if fit_distance < json_distance:
+                                # 误拆单圈错误
+                                _temp_anomaly_flags.add(RawParseAnomalyFlags.DISTANCE_SPLIT_MERGE.value)
+                            else:
+                                # 这情况属于"距离错误-数值不对"的异常，虽JSON解析时已经标记了，这里也做多一次标记
+                                _temp_anomaly_flags.add(RawParseAnomalyFlags.DISTANCE_VALUE_WRONG.value)
                 else:
                     # 误拆单圈错误 
                     _temp_anomaly_flags.add(RawParseAnomalyFlags.DISTANCE_SPLIT_MERGE.value)
@@ -486,9 +480,10 @@ class FileParseService:
             fit_df_pool_length_base = fit_df_pool_length[
                     fit_df_pool_length["segment_type"]==SegmentTypeEnum.BASIC.value
                 ].sort_values(by="start_time").reset_index(drop=True)
+            # Json 数据源按结束日期排序，因为源文件就只有结束时间，以及也是按结束时间排序的
             json_df_pool_length_base = json_df_pool_length[
                     json_df_pool_length["segment_type"]==SegmentTypeEnum.BASIC.value
-                ].sort_values(by="start_time").reset_index(drop=True)
+                ].sort_values(by="end_time").reset_index(drop=True)
             json_fields = [
                 'distance_meters', 'duration_seconds', 'avg_pace_seconds_per_100m', 
                 'avg_swolf', 'avg_heart_rate', 'max_heart_rate', 'min_heart_rate', 
@@ -536,10 +531,10 @@ class FileParseService:
                     ['file_id', 'source_type']
                 ].apply({'file_id': _convert_to_list, 'source_type': _convert_to_list})
 
-                # 排序重置序号
+                # 排序重置序号，使用结束时间排序安全高，因为json 数据源就只有结束时间，以及也是按结束时间排序的
                 segment_df_pool_length = segment_df[
                     segment_df['window_type']==RawSegmentWindowTypeEnum.POOL_LENGTH.value
-                ].sort_values(by='start_time').reset_index(drop=True)
+                ].sort_values(by='end_time').reset_index(drop=True)
                 segment_df_lap = segment_df[
                     segment_df['window_type']==RawSegmentWindowTypeEnum.LAP.value
                 ].sort_values(by='end_time').reset_index(drop=True)
@@ -567,15 +562,16 @@ class FileParseService:
                 generate_error_id(), swim_session.get('session_id'), source_type,
             )
             return swim_session, swim_segments
+        
         # 优先级 1→7 升序
         _anomaly_priority = (
             RawParseAnomalyFlags.MISS_ACTIVE_LENGTH.value,
             RawParseAnomalyFlags.POOL_LENGTH_WRONG.value,
             RawParseAnomalyFlags.DISTANCE_UNKNOWN.value,
             RawParseAnomalyFlags.ERROR_DISTANCE.value,
+            RawParseAnomalyFlags.REST_TIME_ERROR.value,
             RawParseAnomalyFlags.SPLIT_MERGE.value,
             RawParseAnomalyFlags.STROKE_MISMATCH.value,
-            RawParseAnomalyFlags.REST_TIME_ERROR.value,
             RawParseAnomalyFlags.NO_STROKE.value,
         )
         fix_anomaly_map = {
@@ -588,9 +584,10 @@ class FileParseService:
             RawParseAnomalyFlags.NO_STROKE.value: _fix_anomaly_no_stroke,
             RawParseAnomalyFlags.DISTANCE_UNKNOWN.value: _fix_anomaly_distance_unknown,
         }
-        session_data = swim_session.copy()
-        segment_data = swim_segments.copy()
-        anomaly_flags = swim_session.get('anomaly_flags')
+        
+        # 在修复之前验证是否有休息时间错误
+        session_data, segment_data = _validate_anomaly_rest_time(swim_session, swim_segments, swim_events)
+        anomaly_flags = session_data.get('anomaly_flags')
         if anomaly_flags:
             anomaly_set = set(anomaly_flags)
             for flag in _anomaly_priority:
@@ -604,6 +601,7 @@ class FileParseService:
                 )
 
         return session_data, segment_data
+
         
     def _get_swim_plan(self, record_date: str) -> Optional[str]:
         """获取训练日期对应的训练计划。
@@ -1035,6 +1033,9 @@ def _merge_training_flag(data_source: dict, field: str) -> str | None:
     return json_flag or fit_flag
 
 def _merge_anomaly_fixed_status(data_source: dict, field: str):
+    """
+    合并异常修复状态
+    """
     fit_status = data_source.get(RawFileTypeEnum.FIT.value, {}).get(field)
     json_status = data_source.get(RawFileTypeEnum.JSON.value, {}).get(field)
     if fit_status and json_status:
@@ -1055,35 +1056,36 @@ def _merge_anomaly_fixed_status(data_source: dict, field: str):
     else:
         return fit_status or json_status or None
 
-def _call_extractor(data_source: dict, field: str, 
-                    extractor: Tuple[Callable[[Any], Any],Any] | Callable[[Any], Any]
-        ) -> Any:
-        """
-        调用提取函数
+def _call_extractor(
+        data_source: dict, field: str, 
+        extractor: Tuple[Callable[[Any], Any],Any] | Callable[[Any], Any]
+    ) -> Any:
+    """
+    调用提取函数
 
-        Args:
-            value: 值
-            formatter: 格式化函数和参数, 或者格式函数
-        Returns:
-            Any: 格式化后的值
-        """
-        if extractor is None:
-            return None
-        if isinstance(extractor, tuple):
-            _func, _args = extractor
-        else:
-            _func, _args = extractor, None
-        if not callable(_func):
-            raise ValueError(f"提取函数必须是可调用对象！{_func}不可调用！")
-        if isinstance(_args, dict):
-            value = _func(data_source, field, **_args)
-        elif isinstance(_args, list):
-            value = _func(data_source, field, *_args)
-        elif _args is not None:
-            value = _func(data_source, field, _args)
-        else:
-            value = _func(data_source, field)
-        return value
+    Args:
+        value: 值
+        formatter: 格式化函数和参数, 或者格式函数
+    Returns:
+        Any: 格式化后的值
+    """
+    if extractor is None:
+        return None
+    if isinstance(extractor, tuple):
+        _func, _args = extractor
+    else:
+        _func, _args = extractor, None
+    if not callable(_func):
+        raise ValueError(f"提取函数必须是可调用对象！{_func}不可调用！")
+    if isinstance(_args, dict):
+        value = _func(data_source, field, **_args)
+    elif isinstance(_args, list):
+        value = _func(data_source, field, *_args)
+    elif _args is not None:
+        value = _func(data_source, field, _args)
+    else:
+        value = _func(data_source, field)
+    return value
 
 def _fix_anomaly_no_stroke(swim_session: dict, swim_segment: list[dict], 
                            swim_events: list[dict],
@@ -1284,7 +1286,7 @@ def determine_equal_no_stroke_counts(
 def _fix_anomaly_error_distance(swim_session: dict, swim_segment: list[dict], 
                                 swim_events: list[dict], anomaly_flag: str) -> tuple[dict, list[dict]]:
     """
-    处理距离错误但圈数对的异常情况：整体的划距和配速
+    处理“距离错误-数值不对”的异常情况：整体的划距和配速
     """
     if anomaly_flag != RawParseAnomalyFlags.DISTANCE_VALUE_WRONG.value:
         return swim_session, swim_segment
@@ -1366,10 +1368,14 @@ def _fix_anomaly_split_merge(swim_session: dict, swim_segment: list[dict],
 def _find_best_merge_candidates(swim_session: dict, swim_segment: list[dict]) -> list[tuple]:
     """
     找到最适合合并的单圏分段组合，返回它们的索引
-    1. 原始的单圏数量比修正后的只多一个（说明是多拆分的单圏），这里的逻辑是找到相邻的两个单圏分段中，swolf最小的两个分段进行合并
+    1. 原始的单圏数量比修正后的只多一个（说明是多拆分的单圏），这里的逻辑是找到相邻的两个单圏分段中，时长最小的两个分段进行合并
     2. 实际就只是一个单圏，直接合并所有被拆分出来的池长单圏
 
-    注：当前只针对在持续游泳情况下的单圏分段进行处理，其他情况暂不做处理。因为间歇练习也有可能出现多拆分的单圈
+    注：
+    - 这两个最小时长要求满足以下条件
+        1. 必须是相邻的两个”基本“分段
+        2. 这两个相邻”基本“分段，也必须是同一泳姿
+    - 要求是非无划臂的活动
 
     Args:
         swim_session (dict): 游泳会话数据，此处数据是已经修正过的，包含了正确的划距、SWOLF和配速等信息
@@ -1378,14 +1384,13 @@ def _find_best_merge_candidates(swim_session: dict, swim_segment: list[dict]) ->
     Returns:
         list[tuple]: 最适合合并的多个单圏分段的索引列表，格式为 [(index1, index2), ...]。如果没有找到合适的分段，则返回空列表。
     """
-    is_continuous = swim_session['training_flag'] in (RawParseTrainingFlags.CONTINUOUS.value, 
-                                       RawParseTrainingFlags.WARM_UP.value,
-                                       RawParseTrainingFlags.COOL_DOWN.value)
-    if not is_continuous:
+    is_no_stroke = swim_session['training_flag'] in (RawParseTrainingFlags.NO_STROKE.value)
+    if is_no_stroke:
         return []
     
     num_active_lengths = int(swim_session['num_active_lengths'])
     segment_df = pd.DataFrame(swim_segment)
+    # 筛选基本分段，用于后续条件判断
     basic_mask = segment_df['segment_type']==SegmentTypeEnum.BASIC.value
     basic_segments = segment_df[basic_mask]
     num_basic_segments = basic_mask.sum()
@@ -1398,17 +1403,27 @@ def _find_best_merge_candidates(swim_session: dict, swim_segment: list[dict]) ->
     
     if num_basic_segments - num_active_lengths > 1:
         return []
-    
-    if RawParseAnomalyFlags.REST_TIME_ERROR.value in swim_session['anomaly_flags']:
-        # 暂时排除存在休息时间异常的情况，因为这种情况有可能最小值不一定相邻
+
+    # 直接在 segment_df 上构造相邻对（保持原始顺序）
+    # 创建下一行的副本
+    shifted = segment_df.shift(-1)
+    # 标记哪些行与其下一行都是“基本”且泳姿相同
+    both_basic = (segment_df['segment_type'] == '基本') & (shifted['segment_type'] == '基本')
+    same_style = (segment_df['swim_style'] == shifted['swim_style'])
+    valid_pairs = both_basic & same_style
+
+    if not valid_pairs.any():
         return []
 
-    # 计算相邻两个单圏分段的swolf和
-    basic_segments['next_swolf'] = basic_segments['avg_swolf'].shift(-1)
-    basic_segments['swolf_sum'] = basic_segments['avg_swolf'] + basic_segments['next_swolf']
-    # 找到swolf和最小的两个分段
-    min_index = basic_segments['swolf_sum'].idxmin()
-    return [(min_index, min_index + 1)]
+    # 计算这些有效对的 swolf 之和
+    duration_sum = segment_df['duration_seconds'] + shifted['duration_seconds']
+    duration_sum[~valid_pairs] = float('nan')
+
+    # 找到 swolf 和最小的那对
+    min_idx = duration_sum.idxmin()
+    # 注意：shifted 的索引与 segment_df 对齐，所以下一行的索引是 min_idx + 1（在 segment_df 中连续）
+    next_idx = segment_df.index[segment_df.index.get_loc(min_idx) + 1]
+    return [(min_idx, next_idx)]
 
 
 def _combine_segment_rows(rows: list[dict]) -> dict:
@@ -1527,6 +1542,9 @@ def _fix_anomaly_pool_length_wrong(swim_session: dict, swim_segment: list[dict],
     这里才做多一次判断，真是池长错误（修正距离/错误池长的数量是要大于或者小于基本类型的分段数量，最大是2倍，也可能是分段被多拆分的错误）
     """
     session_data = swim_session.copy()
+    if anomaly_flag != RawParseAnomalyFlags.POOL_LENGTH_WRONG.value:
+        return session_data, swim_segment
+    
     pool_length = int(swim_session['pool_length'].rstrip('m'))
     fixed_pool_length = {
         25: 50,
@@ -1607,49 +1625,85 @@ def _fix_anomaly_rest_time_wrong(swim_session: dict, swim_segment: list[dict],
     处理休息时间错误，休息时间错误主要都是在持续游记录才会出现，需要修正地方包括会话数据和池长单圈数据，包括：
     - 会话数据：移动时间、休息时间、划频、配速、SWOLF
     - 池长单圈数据：单圏时长、单圏配速、划频、SWOLF、划水次数和心率。
-    因为休息时间异常，通常会多出一个空闲单圏数据，所以需要把这个多出空闲单圏合并其相邻的基本单圏。
-    FIT文件中可以查看到这个空闲单圏，而JSON文件中的事件可以判断这个空闲归属于哪一个基本单圏。
-    但分段合并涉及多变情况，和处理复杂，这里不做处理，交给大模型或人工处理
+
+    这里只对简单情况的分段做处理，直接读取验证函数（_validate_anomaly_rest_time）产出的 adjust_info 执行修正。
+    仅处理 merge_groups 中定义的简单合并（首/尾空闲合并到相邻基本分段）。
+
+    复杂情况这里不做处理，交给大模型或人工处理。
+    注意：
+    - 分段的总划水次数不大于会话记录的划水次数。
+    - 虽然间隔练习也有可能出现休息时间异常的情况（每个间隔中出现），但处理比较复杂，验证程序是没有处理的，所以这里不做处理。
     """
     session_data = swim_session.copy()
-    segment_df = pd.DataFrame(swim_segment)
-    segment_df = segment_df.replace({np.nan: None, pd.NaT: None})
-    segment_df_pool_length = segment_df[segment_df['window_type']==RawSegmentWindowTypeEnum.POOL_LENGTH.value]
-    # 判断是否出现空闲单圏，取出空闲单圏的duration_seconds > 10秒
-    idle_mask = (segment_df_pool_length['segment_type'] == SegmentTypeEnum.IDLE.value) & (segment_df_pool_length['duration_seconds'] > 10)
-    idle_pool_length_df = segment_df_pool_length[idle_mask]
-    if not idle_pool_length_df.empty:
-        # 空间单圏中需要判断是否有来自首圏，如是，则需要减去6秒，因为开始出发到第一次划臂是有几秒的空闲
-        is_first_pool_length = idle_pool_length_df['segment_number'].iloc[0]==1
-        pool_length = int(swim_session['pool_length'].rstrip('m'))
-        pool_length_nums = int(session_data['distance_meters'] / pool_length)
-        not_idle_time = round(float(idle_pool_length_df['duration_seconds'].sum()), 2)
-        if is_first_pool_length:
-            # 如果是首圏，则需要从事件数据中获取需要扣除的正常空闲时间，如果找不到，则直接减去6秒
-            if swim_event:
-                # 首个event_name=='swimming' and event_type=='turn' and prev_pool_length_style=='other' and total_lengths==0
-                event_df = pd.DataFrame(swim_event)
-                first_idle_event_mask = ((event_df['event_name']==RawEventNameEnum.SWIMMING.value) &
-                                         (event_df['event_type']==RawEventTypeEnum.TURN.value) &
-                                         (event_df['prev_pool_length_style']=='other') &
-                                         (event_df['total_lengths']==0))
-                event_df_first_idle = event_df[first_idle_event_mask]
-                right_first_idle_time = None
-                if not event_df_first_idle.empty:
-                   right_first_idle_time = float(event_df_first_idle['prev_pool_length_duration_seconds'].iloc[0])
-                not_idle_time -= right_first_idle_time or 6
+    if anomaly_flag != RawParseAnomalyFlags.REST_TIME_ERROR.value:
+        return session_data, swim_segment
 
-        session_data['moving_time'] = round(session_data['moving_time'] + not_idle_time, 2)
-        session_data['rest_time'] = round(session_data['rest_time'] - not_idle_time, 2)
-        session_data['avg_pace_seconds_per_100m'] = get_avg_pace_per_100m(
-            session_data['moving_time'], session_data['distance_meters'])
-        session_data['stroke_rate'] = get_avg_stroke_rate(session_data['stroke_count'], session_data['moving_time'])
-        session_data['avg_swolf'] = get_avg_swolf(session_data['stroke_count'],
-                                                 session_data['moving_time'],
-                                                 pool_length_nums)
-        session_data['anomaly_fixed_status'][anomaly_flag]['session'] = True
+    anomaly_fixed_status = session_data.get('anomaly_fixed_status') or {}
+    if anomaly_flag not in anomaly_fixed_status:
+        return session_data, swim_segment
 
-    return session_data, swim_segment
+    adjust_info = anomaly_fixed_status[anomaly_flag].get('adjust_info')
+    if not adjust_info:
+        return session_data, swim_segment
+
+    not_idle_time = adjust_info.get('total_adjust_seconds', 0.0)
+    if not_idle_time <= 0:
+        return session_data, swim_segment
+
+    # ---- 更新会话指标 ----
+    pool_length_nums = int(session_data['num_active_lengths'])
+    session_data['moving_time'] = round(session_data['moving_time'] + not_idle_time, 2)
+    session_data['rest_time'] = round(session_data['rest_time'] - not_idle_time, 2)
+    session_data['avg_pace_seconds_per_100m'] = get_avg_pace_per_100m(
+        session_data['moving_time'], session_data['distance_meters'])
+    session_data['stroke_rate'] = get_avg_stroke_rate(
+        session_data['stroke_count'], session_data['moving_time'])
+    session_data['avg_swolf'] = get_avg_swolf(
+        session_data['stroke_count'], session_data['moving_time'], pool_length_nums)
+    session_data['anomaly_fixed_status'][anomaly_flag]['session'] = True
+
+    # ---- 分段合并 ----
+    merge_groups = adjust_info.get('merge_groups', [])
+    if not merge_groups:
+        return session_data, swim_segment
+
+    segments_df = pd.DataFrame(swim_segment)
+    segments_df = segments_df.replace({np.nan: None, pd.NaT: None})
+    segments_df['start_time'] = pd.to_datetime(segments_df['start_time'])
+    segments_df['end_time'] = pd.to_datetime(segments_df['end_time'])
+    segments_df['record_date'] = pd.to_datetime(segments_df['record_date'])
+    # 先取池长分段
+    poollength_seg_mask = (segments_df['window_type']==RawSegmentWindowTypeEnum.POOL_LENGTH.value)
+    poollength_seg_df = segments_df[poollength_seg_mask].reset_index(drop=True)
+    segemtn_fixed_status = []
+    merged_segments = []
+    merged_indexes = set()
+    # 处理合并分段
+    for group in merge_groups:
+        need_human_merge = group['need_human_merge']
+        position = group['position']
+        if need_human_merge or position == 'middle':
+            segemtn_fixed_status.append(False)
+            continue
+        indexes = group['index_groups']
+        merged_indexes.update(indexes)
+        rows = poollength_seg_df.loc[indexes].to_dict(orient='records')
+        merged_segments.append(_combine_segment_rows(rows))
+        segemtn_fixed_status.append(True)
+    # 重新组合池长分段，并重新排序
+    segments = swim_segment.copy()
+    if merged_segments:
+        new_poollength_seg_df = pd.concat([poollength_seg_df.drop(merged_indexes),
+                                            pd.DataFrame(merged_segments)])
+        new_poollength_seg_df = new_poollength_seg_df.sort_values(by=['start_time']).reset_index(drop=True)
+        new_poollength_seg_df['segment_number'] = range(1, len(new_poollength_seg_df) + 1)
+        non_poollength_df = segments_df[~poollength_seg_mask]
+        final_segments_df = pd.concat([new_poollength_seg_df, non_poollength_df], ignore_index=True)
+        final_segments_df = final_segments_df.replace({np.nan: None, pd.NaT: None})
+        segments = final_segments_df.to_dict(orient='records')
+        session_data['anomaly_fixed_status'][anomaly_flag]['segment'] = all(segemtn_fixed_status)
+
+    return session_data, segments
 
 
 def _extract_swim_training_style_feeling(remark: str) -> tuple[Optional[str], Optional[str], Optional[str]]:
@@ -1796,6 +1850,199 @@ def _extract_swim_interval_info(text):
     num2 = int(match.group(2))
     unit = match.group(3)  # 可能是 None、'米' 或 '秒'
     return (num1, num2, unit)
+
+
+def _validate_anomaly_rest_time(swim_session: Dict[str, Any], 
+                           swim_segments: List[Dict[str, Any]],
+                           swim_events: List[Dict[str, Any]]
+    ) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+    """
+    在双数据源情况下，做休息时间异常的排查
+    1. 必须是持续游（training_flag 为 持续游 / 热身活动 / 放松活动）
+    2. 池长分段数据中，排除首尾“空闲”分段，在“基本”分段之间存在“空闲”分段
+    3. 首尾空闲分段，也可能出现这异常，而当前了解到的都是首空闲分段，所以这里只处理首空闲分段
+       （通过 event_data 验证首空闲分段是否由多个空闲事件合并而成）
+    4. 尾空闲分段异常：最后一个空闲分段内存在 >= N 次 swimming stroke 事件（N 通过环境变量配置）
+
+    注意：
+    - 总分段划数不大于会话记录中的划数
+    - 虽然间隔练习也有可能出现休息时间异常的情况（每个间隔中出现），但处理比较复杂，这就不去处理，交由人工处理
+    输出：
+        - 在 swim_session['anomaly_fixed_status']['休息时间错误'] 中嵌入 adjust_info
+          adjust_info = {
+              'total_adjust_seconds': 0.0,  # 调整总空闲秒数
+              'merge_groups': [
+                  {
+                      'position': 'head' | 'middle' | 'tail',
+                      'index_groups': [#0, #1] or [[#2, #3], [#4, #5]],  # 要合并的分段索引组合，池长分段索引从 0 开始
+                      'need_human_merge': false,   # 是否需要人工合并，False 表示自动合并，True 表示需要人工合并
+                  }
+              ]
+          }
+    """
+    source_type = swim_session.get('source_type')
+    if source_type and len(source_type) < 2:
+        logger.warning(
+            "[%s] Validate anomaly data skipped: session_id=%s don't have multiple source types: %s",
+            generate_error_id(), swim_session.get('session_id'), source_type,
+        )
+        return swim_session, swim_segments
+    
+    training_flag = swim_session.get('training_flag')
+    if training_flag in (RawParseTrainingFlags.CONTINUOUS.value, 
+                        RawParseTrainingFlags.WARM_UP.value,
+                        RawParseTrainingFlags.COOL_DOWN.value):
+        segments_df = pd.DataFrame(swim_segments)
+        segments_df['start_time'] = pd.to_datetime(segments_df['start_time'])
+        segments_df['end_time'] = pd.to_datetime(segments_df['end_time'])
+        segments_df['record_date'] = pd.to_datetime(segments_df['record_date'])
+        # 先取池长分段
+        poollength_seg_mask = (segments_df['window_type']==RawSegmentWindowTypeEnum.POOL_LENGTH.value)
+        poollength_seg_df = segments_df[poollength_seg_mask].reset_index(drop=True)
+        if len(poollength_seg_df) <= 1:
+            # 池长分段小于2个，则不可能存在休息异常，则不需要处理”
+            return swim_session, swim_segments
+        
+        # 取出所有的空闲分段
+        idle_mask = poollength_seg_df['segment_type'] == SegmentTypeEnum.IDLE.value
+        idle_indices = poollength_seg_df.index[idle_mask].tolist()
+        if not idle_indices:
+            return swim_session, swim_segments
+        
+        def _count_idle_strokes(event_df: pd.DataFrame, start_at: pd.Timestamp, end_at: pd.Timestamp) -> int:
+            """
+            计算空闲分段内划水次数
+            """ 
+            if event_df.empty:
+                return 0
+                       
+            # 为了包容毫秒级误差，将结束时间延长 0.1 秒（100 毫秒）
+            idle_end_with_buffer = end_at + pd.Timedelta(milliseconds=100)
+            stroke_mask = (
+                (event_df['event_name'] == 'swimming') &
+                (event_df['event_type'] == 'stroke') &
+                (events_df['event_timestamp'].between(start_at, idle_end_with_buffer))
+            )
+            return int(stroke_mask.sum())
+        
+        # ---- 初始化异常标记和修正信息 ----
+        anomaly_flags = set(swim_session.get('anomaly_flags') or [])
+        anomaly_fixed_status = swim_session.get('anomaly_fixed_status') or {}
+        adjust_info = {
+            'total_adjust_seconds': 0.0,
+            'merge_groups': []  # 列表，元素为 dict 有可能需要修正合并的分段信息
+        }
+        has_anomaly = False
+
+        # 先去处理条件3 和 条件4，在处理3时有可能会改变池长分段数，要求swim_events 存在
+
+        if swim_events:
+            events_df = pd.DataFrame(swim_events)
+            events_df['event_timestamp'] = pd.to_datetime(events_df['event_timestamp']) 
+
+            # ---- 条件3：开始空闲异常 ----
+            first_idle_idx = idle_indices[0]
+            if first_idle_idx == poollength_seg_df.index[0]:
+                first_idle_event_mask = ((events_df['event_name']==RawEventNameEnum.SWIMMING.value) &
+                                (events_df['event_type']==RawEventTypeEnum.TURN.value) &
+                                (events_df['prev_pool_length_style']=='other') &
+                                (events_df['total_lengths']==0) &
+                                (events_df['distance_meters'].isna()))
+                
+                first_idle_event_indices = events_df.index[first_idle_event_mask].tolist()
+                if len(first_idle_event_indices) >=2:
+                    # 拆分原空闲池长分段，只需要拆分为两个新空闲分段就可以
+                    first_basic_row = poollength_seg_df.loc[poollength_seg_df.index[1]]
+                    event_fields = ['session_id', 'file_id', 'source_type',  
+                            'event_timestamp','prev_pool_length_duration_seconds', 
+                            'distance_meters']
+                    new_first_idle_row = events_df.loc[first_idle_event_indices[0], 
+                                                event_fields].rename(
+                                                    index={'event_timestamp': 'end_time',
+                                                             'prev_pool_length_duration_seconds': 'duration_seconds'})
+                    old_first_idle_row = poollength_seg_df.loc[first_idle_idx]
+                    tail_seconds = round(old_first_idle_row['duration_seconds'] - new_first_idle_row['duration_seconds'],2)
+                    new_first_idle_row['record_date'] = old_first_idle_row['record_date']
+                    new_first_idle_row['start_time'] = old_first_idle_row['start_time']
+                    new_first_idle_row['end_time'] = new_first_idle_row['end_time'].floor('s')
+                    new_first_idle_row['file_id'] = [int(new_first_idle_row['file_id'])]
+                    new_first_idle_row['source_type'] = [new_first_idle_row['source_type']]
+                    new_first_idle_row['segment_type'] = SegmentTypeEnum.IDLE.value
+                    new_first_idle_row['window_type'] = RawSegmentWindowTypeEnum.POOL_LENGTH.value
+                    # 取合并后的分段在event中的stroke数据，再计算出空闲分段要补充的划数
+                    # 不直接使用stroke_count，因为担心基本分段有可能会在多出一个从空闲中取得的划数
+                    end_time = new_first_idle_row['end_time']
+                    merge_stroke_count = _count_idle_strokes(events_df, end_time, first_basic_row['end_time'])
+                    tail_stroke_count = merge_stroke_count - int(first_basic_row['stroke_count'])
+                    poollength_seg_df.loc[first_idle_idx, 'start_time'] = end_time
+                    poollength_seg_df.loc[first_idle_idx, 'stroke_count'] = tail_stroke_count if tail_stroke_count > 0 else 0
+                    poollength_seg_df.loc[first_idle_idx, 'duration_seconds'] = tail_seconds
+                    # 合并池长分段，并重置排序
+                    poollength_seg_df = pd.concat([new_first_idle_row.to_frame().T, poollength_seg_df])
+                    poollength_seg_df = poollength_seg_df.sort_values(by=['start_time']).reset_index(drop=True)
+                    poollength_seg_df['segment_number'] = range(1, len(poollength_seg_df)+1)
+                    idle_mask = poollength_seg_df['segment_type'] == SegmentTypeEnum.IDLE.value
+                    idle_indices = poollength_seg_df.index[idle_mask].tolist()
+                    adjust_info['merge_groups'].append({'position': 'head',
+                                                        'index_groups': [poollength_seg_df.index[1], 
+                                                                         poollength_seg_df.index[2]],
+                                                        'need_human_merge': False})
+                    adjust_info['total_adjust_seconds'] += tail_seconds
+                    anomaly_flags.add(RawParseAnomalyFlags.REST_TIME_ERROR.value)
+                    has_anomaly = True
+
+            # ---- 条件4：尾空闲异常 ----
+            last_idle_idx = idle_indices[-1]
+            if last_idle_idx == poollength_seg_df.index[-1]:
+                last_idle_row = poollength_seg_df.loc[last_idle_idx]
+                stroke_count = _count_idle_strokes(events_df, last_idle_row['start_time'], last_idle_row['end_time'])
+                # 尾空闲 stroke 数量阈值，可通过环境变量配置，默认 3
+                last_idle_stroke_limit = int(os.getenv('REST_TIME_TAIL_IDLE_STROKE_LIMIT', '3'))
+                if stroke_count >= last_idle_stroke_limit:
+                    # 原分段数据不会出现连续的空闲分段，所以尾2的分段是基本分段，合并都是对相邻分段操作
+                    last_basic_idx = poollength_seg_df.index[-2]
+                    last_basic_row = poollength_seg_df.loc[last_basic_idx]
+                    # 取合并后的分段在event中的stroke数据，再计算出空闲分段要补充的划数
+                    # 不直接使用stroke_count，因为担心尾基本分段有可能会在多出一个从尾空闲中取得的划数
+                    merge_stroke_count = _count_idle_strokes(events_df, last_basic_row['start_time'], last_idle_row['end_time'])
+                    tail_seconds = float(last_idle_row['duration_seconds'])
+                    tail_stroke_count = merge_stroke_count - int(last_basic_row['stroke_count'])
+                    poollength_seg_df.loc[last_idle_idx, 'stroke_count'] = tail_stroke_count if tail_stroke_count > 0 else 0
+                    poollength_seg_df.loc[last_idle_idx, 'avg_swolf'] = round(tail_stroke_count + tail_seconds)
+                    adjust_info['merge_groups'].append({'position': 'tail',
+                                                        'index_groups': [last_basic_idx, last_idle_idx],
+                                                        'need_human_merge': False})
+                    adjust_info['total_adjust_seconds'] += tail_seconds
+                    anomaly_flags.add(RawParseAnomalyFlags.REST_TIME_ERROR.value)
+                    has_anomaly = True
+
+        # ---- 条件2：中间空闲异常 ----
+        if middle_indices := idle_indices[1:-1]:
+            middle_seconds = round(poollength_seg_df.loc[middle_indices, 'duration_seconds'].sum(), 2)
+            adjust_info['merge_groups'].append({'position': 'middle','index_groups': [],'need_human_merge': True})
+            adjust_info['total_adjust_seconds'] += float(middle_seconds)
+            anomaly_flags.add(RawParseAnomalyFlags.REST_TIME_ERROR.value)
+            has_anomaly = True
+
+        # 组装最终分段数据（池长分段 + 非池长分段）
+        session_data = swim_session.copy()
+        if has_anomaly:
+            anomaly_fixed_status[RawParseAnomalyFlags.REST_TIME_ERROR.value] = {
+                'session': False,
+                'segment': False,
+                'adjust_info': adjust_info
+            }
+            session_data['anomaly_flags'] = list(anomaly_flags)
+            session_data['anomaly_fixed_status'] = anomaly_fixed_status
+
+        non_poollength_df = segments_df[~poollength_seg_mask]
+        final_segments_df = pd.concat([poollength_seg_df, non_poollength_df], ignore_index=True)
+        final_segments_df = final_segments_df.replace({np.nan: None, pd.NaT: None})
+        segments_data = final_segments_df.to_dict(orient='records')
+
+        return session_data, segments_data
+        
+    return swim_session, swim_segments
 
 
 def _split_and_count_event_strokes(event_df: pd.DataFrame, 

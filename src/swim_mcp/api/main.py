@@ -27,6 +27,8 @@ from .deps import get_current_user, get_db
 from ..services.api.raw_file_service import RawFileUploadService
 from ..services.raw_parser import get_raw_file_parser, RawFileNotSupportedError, RawFileInvalidError
 from ..services.api.raw_session_service import RawSessionUploadService
+from ..services.file_confirm_service import FileConfirmService
+from ..utils.pagination import create_page_token, validate_and_extract_page_token
 
 logger = setup_logger(__name__)
 
@@ -277,3 +279,77 @@ async def upload_raw_sessions(
         "skipped": result.skipped,
         "failed": result.failed,
     }
+
+
+@app.get("/api/v1/drafts/pending")
+async def api_get_pending_drafts(
+    start_date: str | None = None,
+    end_date: str | None = None,
+    page_size: int = 10,
+    page_token: str | None = None,
+    file_owner: str = Depends(get_current_user),
+    db: DatabaseManager = Depends(get_db),
+):
+    """获取待确认草稿列表（与 MCP 工具 `get_pending_drafts` 等价的 HTTP 接口）。
+
+    Query params:
+        - start_date: YYYY-MM-DD
+        - end_date: YYYY-MM-DD
+        - page_size: 每页大小，最大 10
+        - page_token: 分页令牌
+    """
+    if page_size > 10 or page_size < 1:
+        page_size = 10
+
+    query_params = {"start_date": start_date, "end_date": end_date}
+    offset = 0
+    try:
+        if page_token:
+            is_valid, extracted_offset, _ = validate_and_extract_page_token(page_token, query_params)
+            if not is_valid:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="分页令牌无效或已过期，请重新查询")
+            offset = extracted_offset
+
+        confirm_service = FileConfirmService(db)
+        drafts, has_more = confirm_service.get_pending_draft_sessions(
+            start_date=start_date,
+            end_date=end_date,
+            limit=page_size,
+            offset=offset,
+        )
+
+        result = {"drafts": drafts, "has_more": has_more}
+        if has_more:
+            result["next_page_token"] = create_page_token(query_params, offset + page_size, page_size)
+
+        return {"success": True, "data": result}
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    except Exception:
+        eid = generate_error_id()
+        logger.exception("[%s] get_pending_drafts API failed by %s", eid, file_owner)
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"查询失败 [{eid}]")
+
+
+@app.post("/api/v1/drafts/confirm")
+async def api_confirm_drafts_batch(
+    confirmations: list[dict],
+    file_owner: str = Depends(get_current_user),
+    db: DatabaseManager = Depends(get_db),
+):
+    """批量确认/更新/删除草稿（与 MCP 工具 `confirm_drafts_batch` 等价）。
+
+    Body: list of confirmation dicts as described in MCP tool.
+    """
+    if not confirmations:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="confirmations 不能为空")
+
+    confirm_service = FileConfirmService(db)
+    try:
+        result = confirm_service.batch_confirm_drafts(confirmations)
+    except Exception:
+        eid = generate_error_id()
+        logger.exception("[%s] confirm_drafts_batch API failed by %s", eid, file_owner)
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"批量确认失败 [{eid}]")
+
+    return {"success": True, "data": result}

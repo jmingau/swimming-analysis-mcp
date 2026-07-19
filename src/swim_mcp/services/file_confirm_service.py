@@ -14,7 +14,9 @@ import pandas as pd
 import numpy as np
 
 from ..db.engine import DatabaseManager
-from ..db.enums import ConfirmStatusEnum, ParseStatusEnum, SegmentTypeEnum, RawSegmentWindowTypeEnum, PoolLengthEnum
+from ..db.enums import (ConfirmStatusEnum, ParseStatusEnum, SegmentTypeEnum,
+                         RawSegmentWindowTypeEnum, PoolLengthEnum, 
+                         RawParseAnomalyFlags, RawParseTrainingFlags)
 from ..db.models import (RawDataFileMetadata, RawDataSwimSession, RawDataSwimSample,
                          RawDataHeartRateZone, RawDataSwimSegment, RawDataSwimEvent)
 from ..utils.metric_calculate import (
@@ -296,8 +298,12 @@ class FileConfirmService:
             if _tmp_segment_ids != _corrected_segment_ids:
                 raise ValueError(f"分段修正选项中指定的分段 ID 不属于当前会话 `{raw_session.session_id}`：{_corrected_segment_ids - _tmp_segment_ids}")
             if "update" in segment_corrections:
+                # 使用分段修正的更新信息，同步更新raw_segments，在同步之前还要对更新信息是否涉及派生字段
                 for seg_id, update_info in segment_corrections.get("update").items():
-                    raw_segments_by_id[seg_id].update(update_info)
+                    segment, updates = self._normalize_sync_segment_updates(raw_segments_by_id[seg_id], 
+                                                                            update_info)
+                    raw_segments_by_id[seg_id] = segment
+                    segment_corrections['update'][seg_id] = updates
             segment_corrections['raw_segments'] = list(raw_segments_by_id.values())
         item["segment_corrections"] = segment_corrections
         
@@ -317,6 +323,31 @@ class FileConfirmService:
             pri(db_session, raw_session, _confirmation)
 
         return _confirmation
+    
+    def _normalize_sync_segment_updates(self, segment: dict, updates: dict) -> tuple[dict, dict]:
+        """
+        使用分段修正的更新信息，同步更新raw_segments，在同步之前还要对更新信息是否涉及派生字段
+        """
+        segment_data = segment.copy()
+        update_info = updates.copy()
+        relevant_keys = {
+            "distance_meters",
+            "duration_seconds",
+            "stroke_count",
+        }
+        should_recompute = bool(relevant_keys & set(updates.keys()))
+        if should_recompute:
+            distance_meters = updates.get("distance_meters", segment.get("distance_meters"))
+            duration_seconds = updates.get("duration_seconds", segment.get("duration_seconds"))
+            stroke_count = updates.get("stroke_count", segment.get("stroke_count"))
+            if stroke_count is not None:
+                update_info['avg_swolf'] = round(duration_seconds + stroke_count) if stroke_count>0 else 0
+                update_info['stroke_rate'] = get_avg_stroke_rate(stroke_count, duration_seconds) or 0
+            if distance_meters is not None:
+                update_info['avg_pace_seconds_per_100m'] = get_avg_pace_per_100m(duration_seconds, distance_meters) or 0
+        segment_data.update(update_info)
+
+        return segment_data, update_info
     
     def _normalize_anomaly_corrections(self, current_flags: list | None,
                                     anomaly_corrections: dict | None) -> dict:
@@ -404,6 +435,7 @@ class FileConfirmService:
         relevant_keys = {
             "distance_meters",
             "moving_time",
+            "rest_time",
             "stroke_count",
             "pool_length",
             "swim_style"
@@ -1033,7 +1065,9 @@ def _expand_confirmation_by_metric(db_session: Session,
     rest_time_corr = confirmation.get('rest_time')
     stroke_count_corr = confirmation.get('stroke_count')
     avg_pace_seconds_per_100m = confirmation.get('avg_pace_seconds_per_100m')
-    if distance_meters_corr is None and moving_time_corr is None and stroke_count_corr is None:
+    metric_is_none = [distance_meters_corr is None, stroke_count_corr is None,
+                moving_time_corr is None, rest_time_corr is None]
+    if all(metric_is_none):
         return
     
     if distance_meters_corr is not None and distance_meters_corr < 0:
@@ -1047,11 +1081,13 @@ def _expand_confirmation_by_metric(db_session: Session,
     
     is_no_stroke_activity = any([stroke_count_corr is not None and stroke_count_corr == 0,
                                  distance_meters_corr is not None and distance_meters_corr == 0])
-    if is_no_stroke_activity:
-        # 无划臂练习，需要处理分段及计算移动时间
+    training_flag = raw_session.training_flag
+    if is_no_stroke_activity and training_flag != RawParseTrainingFlags.NO_STROKE.value:
+        # 无划臂练习的修正，需要处理分段及计算移动时间
+        # 只针对从非无划臂练习转为无划臂练习
         _expand_confirmation_by_no_stroke(db_session, raw_session, confirmation)
     else:
-        # 正常活动
+        # 正常活动，或者纯无划臂
         if moving_time_corr is None and rest_time_corr is None:
             moving_time = raw_session.moving_time
             rest_time = raw_session.rest_time
@@ -1071,6 +1107,7 @@ def _expand_confirmation_by_metric(db_session: Session,
         if confirmation.get('num_active_lengths') is None and stroke_count > 0:
             confirmation['num_active_lengths'] = num_active_lengths
         confirmation['rest_time'] = rest_time
+        confirmation['moving_time'] = moving_time
         if avg_pace_seconds_per_100m is None:
             confirmation['avg_pace_seconds_per_100m'] = get_avg_pace_per_100m(moving_time, distance_meters) or 0
         confirmation['stroke_distance_cm'] = get_avg_stroke_distance_cm(distance_meters, stroke_count) or 0
@@ -1088,12 +1125,13 @@ def _expand_confirmation_by_no_stroke(db_session: Session,
     moving_time = confirmation.get('moving_time')
     avg_pace_seconds_per_100m = confirmation.get('avg_pace_seconds_per_100m')
     swim_style = confirmation.get('swim_style', raw_session.swim_style)
+    confirmation['training_flag'] = RawParseTrainingFlags.NO_STROKE.value
     confirmation['stroke_distance_cm'] =  0
     confirmation['stroke_rate'] = 0
     confirmation['avg_swolf'] = 0
     confirmation['stroke_count'] = 0
 
-    segment_corrections = confirmation.get('segment_corrections',{})
+    segment_corrections = confirmation.get('segment_corrections') or {}
     raw_segments = segment_corrections.get('raw_segments')
     if raw_segments is None:
         raw_segments = _load_segments(db_session, raw_session.session_id)
@@ -1245,6 +1283,14 @@ def _expand_confirmation_by_no_stroke(db_session: Session,
             elif segment_corrections.get('delete'):
                 segment_corrections['delete'].extend(list(del_segment_ids))
         confirmation['segment_corrections'] = segment_corrections
+
+    anomaly_corrections = confirmation.get('anomaly_corrections',{})
+    if 'add' in anomaly_corrections:
+        anomalys = set(anomaly_corrections.get('add')) | {RawParseAnomalyFlags.NO_STROKE.value}
+        anomaly_corrections['add'] = list(anomalys)
+    else:
+        anomaly_corrections['add'] = [RawParseAnomalyFlags.NO_STROKE.value]
+    confirmation['anomaly_corrections'] = anomaly_corrections
     confirmation['num_active_lengths'] = active_len
     if avg_pace_seconds_per_100m is None:
         confirmation['avg_pace_seconds_per_100m'] = get_avg_pace_per_100m(moving_time, distance_meters) or 0
