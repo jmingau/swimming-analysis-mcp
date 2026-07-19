@@ -1961,7 +1961,7 @@ def _validate_anomaly_rest_time(swim_session: Dict[str, Any],
                                                     index={'event_timestamp': 'end_time',
                                                              'prev_pool_length_duration_seconds': 'duration_seconds'})
                     old_first_idle_row = poollength_seg_df.loc[first_idle_idx]
-                    tail_seconds = round(old_first_idle_row['duration_seconds'] - new_first_idle_row['duration_seconds'],2)
+                    tail_seconds = round(float(old_first_idle_row['duration_seconds'] - new_first_idle_row['duration_seconds']),2)
                     new_first_idle_row['record_date'] = old_first_idle_row['record_date']
                     new_first_idle_row['start_time'] = old_first_idle_row['start_time']
                     new_first_idle_row['end_time'] = new_first_idle_row['end_time'].floor('s')
@@ -2005,7 +2005,7 @@ def _validate_anomaly_rest_time(swim_session: Dict[str, Any],
                     # 取合并后的分段在event中的stroke数据，再计算出空闲分段要补充的划数
                     # 不直接使用stroke_count，因为担心尾基本分段有可能会在多出一个从尾空闲中取得的划数
                     merge_stroke_count = _count_idle_strokes(events_df, last_basic_row['start_time'], last_idle_row['end_time'])
-                    tail_seconds = float(last_idle_row['duration_seconds'])
+                    tail_seconds = round(float(last_idle_row['duration_seconds']),2)
                     tail_stroke_count = merge_stroke_count - int(last_basic_row['stroke_count'])
                     poollength_seg_df.loc[last_idle_idx, 'stroke_count'] = tail_stroke_count if tail_stroke_count > 0 else 0
                     poollength_seg_df.loc[last_idle_idx, 'avg_swolf'] = round(tail_stroke_count + tail_seconds)
