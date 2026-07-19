@@ -1652,8 +1652,10 @@ def _fix_anomaly_rest_time_wrong(swim_session: dict, swim_segment: list[dict],
 
     # ---- 更新会话指标 ----
     pool_length_nums = int(session_data['num_active_lengths'])
-    session_data['moving_time'] = round(session_data['moving_time'] + not_idle_time, 2)
-    session_data['rest_time'] = round(session_data['rest_time'] - not_idle_time, 2)
+    duration_seconds = session_data['duration_seconds']
+    moving_time_raw = round(session_data['moving_time'] + not_idle_time, 2)
+    session_data['moving_time'] = moving_time_raw if moving_time_raw <= duration_seconds else duration_seconds
+    session_data['rest_time'] = round(duration_seconds - session_data['moving_time'], 2)
     session_data['avg_pace_seconds_per_100m'] = get_avg_pace_per_100m(
         session_data['moving_time'], session_data['distance_meters'])
     session_data['stroke_rate'] = get_avg_stroke_rate(
@@ -1686,9 +1688,15 @@ def _fix_anomaly_rest_time_wrong(swim_session: dict, swim_segment: list[dict],
             segemtn_fixed_status.append(False)
             continue
         indexes = group['index_groups']
-        merged_indexes.update(indexes)
-        rows = poollength_seg_df.loc[indexes].to_dict(orient='records')
-        merged_segments.append(_combine_segment_rows(rows))
+        # 扁平列表 → 嵌套列表（单组合并）
+        if indexes and all([isinstance(m, (int, str)) for m in indexes]):
+            _l = indexes.copy()
+            indexes.clear()
+            indexes.extend([_l])
+        for index_group in indexes:   
+            merged_indexes.update(index_group)
+            rows = poollength_seg_df.loc[index_group].to_dict(orient='records')
+            merged_segments.append(_combine_segment_rows(rows))
         segemtn_fixed_status.append(True)
     # 重新组合池长分段，并重新排序
     segments = swim_segment.copy()
@@ -1934,15 +1942,17 @@ def _validate_anomaly_rest_time(swim_session: Dict[str, Any],
         }
         has_anomaly = False
 
-        # 先去处理条件3 和 条件4，在处理3时有可能会改变池长分段数，要求swim_events 存在
-
+        # 先去处理条件3 和 条件4，在处理3时有可能会改变池长分段数，要求swim_events 存在事件数据
         if swim_events:
             events_df = pd.DataFrame(swim_events)
             events_df['event_timestamp'] = pd.to_datetime(events_df['event_timestamp']) 
+            middle_indices_start_at = 0
+            middle_indices_end_at = len(idle_indices)
 
             # ---- 条件3：开始空闲异常 ----
             first_idle_idx = idle_indices[0]
             if first_idle_idx == poollength_seg_df.index[0]:
+                middle_indices_start_at = 1
                 first_idle_event_mask = ((events_df['event_name']==RawEventNameEnum.SWIMMING.value) &
                                 (events_df['event_type']==RawEventTypeEnum.TURN.value) &
                                 (events_df['prev_pool_length_style']=='other') &
@@ -1959,7 +1969,7 @@ def _validate_anomaly_rest_time(swim_session: Dict[str, Any],
                     new_first_idle_row = events_df.loc[first_idle_event_indices[0], 
                                                 event_fields].rename(
                                                     index={'event_timestamp': 'end_time',
-                                                             'prev_pool_length_duration_seconds': 'duration_seconds'})
+                                                            'prev_pool_length_duration_seconds': 'duration_seconds'})
                     old_first_idle_row = poollength_seg_df.loc[first_idle_idx]
                     tail_seconds = round(float(old_first_idle_row['duration_seconds'] - new_first_idle_row['duration_seconds']),2)
                     new_first_idle_row['record_date'] = old_first_idle_row['record_date']
@@ -1983,6 +1993,8 @@ def _validate_anomaly_rest_time(swim_session: Dict[str, Any],
                     poollength_seg_df['segment_number'] = range(1, len(poollength_seg_df)+1)
                     idle_mask = poollength_seg_df['segment_type'] == SegmentTypeEnum.IDLE.value
                     idle_indices = poollength_seg_df.index[idle_mask].tolist()
+                    middle_indices_start_at = 2
+                    middle_indices_end_at = len(idle_indices)
                     adjust_info['merge_groups'].append({'position': 'head',
                                                         'index_groups': [poollength_seg_df.index[1], 
                                                                          poollength_seg_df.index[2]],
@@ -1994,6 +2006,7 @@ def _validate_anomaly_rest_time(swim_session: Dict[str, Any],
             # ---- 条件4：尾空闲异常 ----
             last_idle_idx = idle_indices[-1]
             if last_idle_idx == poollength_seg_df.index[-1]:
+                middle_indices_end_at = -1
                 last_idle_row = poollength_seg_df.loc[last_idle_idx]
                 stroke_count = _count_idle_strokes(events_df, last_idle_row['start_time'], last_idle_row['end_time'])
                 # 尾空闲 stroke 数量阈值，可通过环境变量配置，默认 3
@@ -2016,13 +2029,13 @@ def _validate_anomaly_rest_time(swim_session: Dict[str, Any],
                     anomaly_flags.add(RawParseAnomalyFlags.REST_TIME_ERROR.value)
                     has_anomaly = True
 
-        # ---- 条件2：中间空闲异常 ----
-        if middle_indices := idle_indices[1:-1]:
-            middle_seconds = round(poollength_seg_df.loc[middle_indices, 'duration_seconds'].sum(), 2)
-            adjust_info['merge_groups'].append({'position': 'middle','index_groups': [],'need_human_merge': True})
-            adjust_info['total_adjust_seconds'] += float(middle_seconds)
-            anomaly_flags.add(RawParseAnomalyFlags.REST_TIME_ERROR.value)
-            has_anomaly = True
+            # ---- 条件2：中间空闲异常 ----
+            if middle_indices := idle_indices[middle_indices_start_at:middle_indices_end_at]:
+                middle_seconds = round(poollength_seg_df.loc[middle_indices, 'duration_seconds'].sum(), 2)
+                adjust_info['merge_groups'].append({'position': 'middle','index_groups': [],'need_human_merge': True})
+                adjust_info['total_adjust_seconds'] += float(middle_seconds)
+                anomaly_flags.add(RawParseAnomalyFlags.REST_TIME_ERROR.value)
+                has_anomaly = True
 
         # 组装最终分段数据（池长分段 + 非池长分段）
         session_data = swim_session.copy()
