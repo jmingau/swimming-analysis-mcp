@@ -1782,13 +1782,13 @@ def _extract_swim_style(remark: str) -> Optional[str]:
         "混合": "混合泳",
         "组合泳": "混合泳",
         "组合": "混合泳", 
+        "反蛙泳": "反蛙泳",
     }
     for word, val in mixed_styles.items():
         if word in remark:
             return val
     
     single_styles = {
-        "反蛙泳": "反蛙泳",
         "自由泳": "自由泳",
         "蛙泳": "蛙泳",
         "蝶泳": "蝶泳",
