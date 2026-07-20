@@ -252,8 +252,8 @@ class FileConfirmService:
                     if action == "confirm":
                         anomaly_fixed_status = raw_session.anomaly_fixed_status
                         if anomaly_fixed_status and isinstance(anomaly_fixed_status, dict):
-                            raw_session.anomaly_fixed_status = {f : {k: True for k in fixed_status if k in (
-                                'session', 'segment')} 
+                            raw_session.anomaly_fixed_status = {f : {k: True if k.lower() in ('session', 'segment') else v
+                                                                      for k, v in fixed_status.items()} 
                                                                 for f, fixed_status in anomaly_fixed_status.items()}
                         raw_session.confirm_status = ConfirmStatusEnum.CONFIRMED
                         raw_session.confirmed_at = datetime.now()
