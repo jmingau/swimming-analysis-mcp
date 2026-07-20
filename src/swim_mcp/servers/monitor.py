@@ -6,6 +6,9 @@ Standalone MCP server for application monitoring and log inspection.
 This server is independent from domain-specific servers (e.g. swim_coach)
 and provides cross-cutting tools for ops and debugging.
 """
+from dotenv import load_dotenv
+
+load_dotenv()
 
 from fastmcp import FastMCP
 from fastmcp.server.providers import FileSystemProvider

@@ -5,6 +5,9 @@ MCP coaching tools — thin wrappers over CoachingService.
 Each tool returns a coaching-shaped answer the agent can speak from directly,
 without needing additional tool calls or reasoning over raw rows.
 """
+from dotenv import load_dotenv
+
+load_dotenv()
 
 from fastmcp import FastMCP
 from fastmcp.server.lifespan import lifespan

@@ -38,6 +38,7 @@ from ..utils.logger import setup_logger, generate_error_id
 from ..utils.metric_calculate import (get_avg_pace_per_100m, get_avg_stroke_distance_cm, 
                                       get_avg_stroke_rate, get_avg_swolf,
                                       get_weighted_avg_heart_rate)
+from .config import EnvRestTimeConfig
 
 logger = setup_logger(__name__)
 
@@ -2016,8 +2017,7 @@ def _validate_anomaly_rest_time(swim_session: Dict[str, Any],
                 last_idle_row = poollength_seg_df.loc[last_idle_idx]
                 stroke_count = _count_idle_strokes(events_df, last_idle_row['start_time'], last_idle_row['end_time'])
                 # 尾空闲 stroke 数量阈值，可通过环境变量配置，默认 3
-                last_idle_stroke_limit = int(os.getenv('REST_TIME_TAIL_IDLE_STROKE_LIMIT', '3'))
-                if stroke_count >= last_idle_stroke_limit:
+                if stroke_count >= EnvRestTimeConfig.TAIL_IDLE_STROKE_LIMIT:
                     # 原分段数据不会出现连续的空闲分段，所以尾2的分段是基本分段，合并都是对相邻分段操作
                     last_basic_idx = poollength_seg_df.index[-2]
                     last_basic_row = poollength_seg_df.loc[last_basic_idx]
@@ -2045,16 +2045,30 @@ def _validate_anomaly_rest_time(swim_session: Dict[str, Any],
                 index_groups = []
                 need_human_merge = True
                 if len(middle_indices) == 1:
+                    """
+                    只有一个中间空闲分段，这时可以进行处理，选择要合并的相邻左右的基本分段：
+                    - 优先向后合并：
+                      1. 右基本分段时长比左的小
+                      2. 如比大，但相差不超过一定阈值（环境变量配置）
+                    - 否则向前合并
+                    """
                     mid_idx = middle_indices[0]
-                    merge_idx = middle_merge_candidate.loc[[mid_idx-1, mid_idx+1]].idxmin()
-                    if merge_idx < mid_idx:
+                    left_basic_idx = poollength_seg_df.index[poollength_seg_df.index < mid_idx][-1]
+                    right_basic_idx = poollength_seg_df.index[poollength_seg_df.index > mid_idx][0]
+                    # 优先向后合并
+                    merge_idx = right_basic_idx
+                    count_idle_strokes_param = [events_df, poollength_seg_df.loc[mid_idx, 'start_time'], 
+                                                    poollength_seg_df.loc[merge_idx, 'end_time']]
+                    # 比较左右基本分段时长，及是否超过阈值
+                    left_basic_candidate = middle_merge_candidate[left_basic_idx]
+                    right_basic_candidate = middle_merge_candidate.loc[right_basic_idx]
+                    left_right_diff = abs(left_basic_candidate - right_basic_candidate)
+                    if left_basic_candidate < right_basic_candidate and left_right_diff > EnvRestTimeConfig.MIDDLE_IDLE_BASIC_DIFF_LIMIT:
                         # 合并到前一个基本，空闲在后
+                        merge_idx = left_basic_idx
                         count_idle_strokes_param = [events_df, poollength_seg_df.loc[merge_idx, 'start_time'],
                                                      poollength_seg_df.loc[mid_idx, 'end_time']]
-                    else:
-                        # 合并到后一个基本，空闲在前
-                        count_idle_strokes_param = [events_df, poollength_seg_df.loc[mid_idx, 'start_time'], 
-                                                    poollength_seg_df.loc[merge_idx, 'end_time']]
+                    
                     merge_stroke_count = _count_idle_strokes(*count_idle_strokes_param)
                     mid_stroke_count = merge_stroke_count - int(poollength_seg_df.loc[merge_idx, 'stroke_count'])
                     if mid_stroke_count < 0:
