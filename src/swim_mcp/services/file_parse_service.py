@@ -1950,7 +1950,7 @@ def _validate_anomaly_rest_time(swim_session: Dict[str, Any],
             events_df['event_timestamp'] = pd.to_datetime(events_df['event_timestamp']) 
             middle_indices_start_at = 0
             middle_indices_end_at = len(idle_indices)
-            middle_merge_candidate = poollength_seg_df['duration_seconds']
+            middle_merge_candidate = poollength_seg_df[EnvRestTimeConfig.MIDDLE_IDLE_BASIC_DIFF_FIELD]
 
             # ---- 条件3：开始空闲异常 ----
             first_idle_idx = idle_indices[0]
@@ -1996,7 +1996,7 @@ def _validate_anomaly_rest_time(swim_session: Dict[str, Any],
                     poollength_seg_df = pd.concat([new_first_idle_row.to_frame().T, poollength_seg_df])
                     poollength_seg_df = poollength_seg_df.sort_values(by=['start_time']).reset_index(drop=True)
                     poollength_seg_df['segment_number'] = range(1, len(poollength_seg_df)+1)
-                    middle_merge_candidate = poollength_seg_df['duration_seconds']
+                    middle_merge_candidate = poollength_seg_df[EnvRestTimeConfig.MIDDLE_IDLE_BASIC_DIFF_FIELD]
                     idle_mask = poollength_seg_df['segment_type'] == SegmentTypeEnum.IDLE.value
                     idle_indices = poollength_seg_df.index[idle_mask].tolist()
                     middle_indices_start_at = 2
@@ -2061,9 +2061,9 @@ def _validate_anomaly_rest_time(swim_session: Dict[str, Any],
                                                     poollength_seg_df.loc[merge_idx, 'end_time']]
                     # 比较左右基本分段时长，及是否超过阈值
                     left_basic_candidate = middle_merge_candidate[left_basic_idx]
-                    right_basic_candidate = middle_merge_candidate.loc[right_basic_idx]
+                    right_basic_candidate = middle_merge_candidate[right_basic_idx]
                     left_right_diff = abs(left_basic_candidate - right_basic_candidate)
-                    if left_basic_candidate < right_basic_candidate and left_right_diff > EnvRestTimeConfig.MIDDLE_IDLE_BASIC_DIFF_LIMIT:
+                    if left_basic_candidate < right_basic_candidate and left_right_diff > EnvRestTimeConfig.MIDDLE_IDLE_BASIC_DIFF_THRESHOLD:
                         # 合并到前一个基本，空闲在后
                         merge_idx = left_basic_idx
                         count_idle_strokes_param = [events_df, poollength_seg_df.loc[merge_idx, 'start_time'],
