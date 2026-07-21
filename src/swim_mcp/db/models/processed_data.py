@@ -4,17 +4,16 @@ Contains dimension and fact tables for the processed_data schema
 """
 from sqlalchemy import (
     Column, String, Integer, Float, Date, DateTime, Boolean, 
-    SmallInteger, CheckConstraint, UniqueConstraint, 
+    SmallInteger, CheckConstraint, UniqueConstraint, JSON,
     Index, Enum as SQLEnum, CHAR
 )
-from sqlalchemy.sql import func
 from .base import ProcessedData
 from ..enums import (
     SeasonEnum, DifficultyEnum, PoolLengthEnum, SegmentTypeEnum,
     HeartZoneEnum, IntensityEnum, PurposeEnum, ActivityCategoryEnum,
-    TrainPlanStatuEnum
+    TrainPlanStatuEnum, RawDataSourceEnum
 )
-from datetime import date
+from datetime import date, datetime
 
 
 # ============================================
@@ -48,7 +47,7 @@ class DimDate(ProcessedData):
                             values_callable=lambda e: [m.value for m in e]),
                     comment=f"季节,可选：{[e.value for e in SeasonEnum]}")
     training_phase = Column(String(20), comment='训练阶段')
-    created_at = Column(DateTime, default=func.current_timestamp(), comment='创建时间')
+    created_at = Column(DateTime, default=datetime.now, comment='创建时间')
 
     @classmethod
     def create_raw_data(cls, full_date: date) -> dict:
@@ -92,7 +91,7 @@ class DimSwimCombinations(ProcessedData):
     is_official_medley = Column(Boolean, nullable=False, default=False,
                                 comment='是否为标准混合泳组合，TRUE 表示标准，FALSE 表示自定义练习组合')
     description = Column(String(200), comment='描述')
-    created_at = Column(DateTime, default=func.current_timestamp(), comment='创建时间')
+    created_at = Column(DateTime, default=datetime.now, comment='创建时间')
 
 
 class DimSwimStyles(ProcessedData):
@@ -113,7 +112,7 @@ class DimSwimStyles(ProcessedData):
     difficulty_level = Column(SQLEnum(DifficultyEnum, native_enum=True,
                                       values_callable=lambda e: [m.value for m in e]),
                             comment=f"难度等级,可选：{[e.value for e in DifficultyEnum]}")
-    created_at = Column(DateTime, default=func.current_timestamp())
+    created_at = Column(DateTime, default=datetime.now)
 
 
 class DimTrainingTypes(ProcessedData):
@@ -138,7 +137,7 @@ class DimTrainingTypes(ProcessedData):
     target_heart_rate_range = Column(String(100), comment="目标心率范围,格式：最小心率-最大心率")
     typical_distance_range = Column(String(100), comment="标准距离范围,格式：最小距离-最大距离")
     description = Column(String(250), comment='描述')
-    created_at = Column(DateTime, default=func.current_timestamp(), comment='创建时间')
+    created_at = Column(DateTime, default=datetime.now, comment='创建时间')
 
 
 class DimTrainingPlans(ProcessedData):
@@ -157,9 +156,9 @@ class DimTrainingPlans(ProcessedData):
     end_date = Column(Date, comment='计划结束日期')
     weeks = Column(String(10), comment="计划周数")
     description = Column(String(2500), comment='计划内容')
-    created_at = Column(DateTime, default=func.current_timestamp(), comment='创建时间')
-    updated_at = Column(DateTime, default=func.current_timestamp(), 
-                        onupdate=func.current_timestamp(),comment='更新时间')
+    created_at = Column(DateTime, default=datetime.now, comment='创建时间')
+    updated_at = Column(DateTime, default=datetime.now, 
+                        onupdate=datetime.now,comment='更新时间')
 
 
 class DimHeartRateZones(ProcessedData):
@@ -174,7 +173,7 @@ class DimHeartRateZones(ProcessedData):
     heart_rate_min = Column(SmallInteger, default=0, comment='心率区间最小值,单位BPM')
     heart_rate_max = Column(SmallInteger, default=999, comment="心率区间最大值,单位BPM")
     description = Column(String(100), comment="描述")
-    created_at = Column(DateTime, default=func.current_timestamp(), comment='创建时间')
+    created_at = Column(DateTime, default=datetime.now, comment='创建时间')
 
 
 # ============================================
@@ -220,9 +219,15 @@ class FactSwimTraining(ProcessedData):
                                  values_callable=lambda e: [m.value for m in e]), 
                                  nullable=False,
                                  comment=f"泳池长度,可选：{[e.value for e in PoolLengthEnum]}")
-    personal_feeling = Column(String(200), comment="个人感觉")
-    created_at = Column(DateTime, default=func.current_timestamp(), comment='创建时间')
-    updated_at = Column(DateTime, default=func.current_timestamp(), onupdate=func.current_timestamp(),
+    personal_feeling = Column(String(200), comment="个人感觉"),
+    anomaly_flags = Column(JSON, default=list, comment='数据异常标签'),
+    source_from = Column(SQLEnum(RawDataSourceEnum, native_enum=True,
+                                 values_callable=lambda e: [m.value for m in e]),
+                                 default=RawDataSourceEnum.MANUAL,
+                                 nullable=False,
+                                 comment=f"原始数据来源（自动解析/手动上传）,可选：{[e.value for e in RawDataSourceEnum]}")
+    created_at = Column(DateTime, default=datetime.now, comment='创建时间')
+    updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now,
                         comment='更新时间')
 
 
@@ -237,19 +242,27 @@ class FactSwimSegment(ProcessedData):
     
     segment_id = Column(Integer, primary_key=True, autoincrement=True, comment='泳段ID')
     training_record_id = Column(CHAR(14), nullable=False, comment='训练记录ID')
+    segment_start_time = Column(DateTime, comment='分段开始日期,格式：YYYY-MM-DD HH:MM:SS')                    # 新增
+    segment_end_time = Column(DateTime, comment='分段结束日期,格式：YYYY-MM-DD HH:MM:SS')                      # 新增
+    group_id = Column(SmallInteger, comment='训练组编号')  # 训练组编号（新增）
     segment_number = Column(Integer, nullable=False, comment='泳段编号')
     segment_type = Column(SQLEnum(SegmentTypeEnum, native_enum=True,
                                   values_callable=lambda e: [m.value for m in e]),
-                        comment=f"泳段类型,可选：{[e.value for e in SegmentTypeEnum]}")
+                        comment=f"泳段类型（基本/手动）,可选：{[e.value for e in SegmentTypeEnum]}")
     segment_stroke = Column(String(50), nullable=False, comment='泳姿')
     segment_distance_meters = Column(SmallInteger, nullable=False, comment='泳段距离,单位米')
     segment_duration_seconds = Column(Float, nullable=False, comment='泳段时长,单位秒')
     segment_pace_seconds_per_100m = Column(Float, comment='泳段配速,单位秒/100米')
     segment_swolf = Column(SmallInteger, comment='泳段SWOLF值')
+    segment_stroke_count = Column(SmallInteger, comment='泳段划水次数')  # 新增
+    segment_stroke_rate = Column(SmallInteger, comment='泳段泳姿频率,单位每秒')
+    segment_stroke_distance_cm = Column(Float, comment='泳段划水距离,单位厘米')   # 新增
     segment_avg_heart_rate = Column(SmallInteger, comment='泳段平均心率,单位BPM')
     segment_max_heart_rate = Column(SmallInteger, comment='泳段最大心率,单位BPM')
-    segment_stroke_rate = Column(SmallInteger, comment='泳段泳姿频率,单位每秒')
-    created_at = Column(DateTime, default=func.current_timestamp(), comment='创建时间')
+    segment_min_heart_rate = Column(SmallInteger, comment='泳段最小心率,单位BPM')  # 新增
+    segment_calories_burned = Column(SmallInteger, comment='泳段消耗卡路里,单位千卡')  # 新增
+    segment_water_temperature = Column(SmallInteger, comment='泳段水温,单位摄氏度')  # 新增
+    created_at = Column(DateTime, default=datetime.now, comment='创建时间')
 
 
 class FactHeartRateZone(ProcessedData):
@@ -268,7 +281,7 @@ class FactHeartRateZone(ProcessedData):
                                           comment=f"心率区类型,可选：{[e.value for e in HeartZoneEnum]}")
     zone_time_percentage = Column(SmallInteger, nullable=False, comment="心率区时间百分比,单位百分比")
     zone_cumulative_time_seconds = Column(SmallInteger, nullable=False, comment="心率区累计时间,单位秒")
-    created_at = Column(DateTime, default=func.current_timestamp(), comment='创建时间')
+    created_at = Column(DateTime, default=datetime.now, comment='创建时间')
 
 
 __all__ = [

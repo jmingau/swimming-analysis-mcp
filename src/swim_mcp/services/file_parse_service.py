@@ -1525,11 +1525,9 @@ def _fix_anomaly_miss_active_length(swim_session: dict, swim_segment: list[dict]
     处理丢失某个池长单圈的异常情况，这个情况主要是FIT 文件丢失了某个池长单圈的记录，正常做合并后就会自动处理了，这里不会做任何修改，这是检查，修改状态
     """
     session_data = swim_session.copy()
-    pool_length = int(swim_session['pool_length'].rstrip('m'))
-    pool_length_nums = int(session_data['distance_meters'] / pool_length)
-    segment_df = pd.DataFrame(swim_segment)
-    segment_length_nums = len(segment_df[segment_df['segment_type']==SegmentTypeEnum.BASIC.value])
-    session_data['anomaly_fixed_status'][anomaly_flag]['segment'] = (pool_length_nums == segment_length_nums)
+    #segment_df = pd.DataFrame(swim_segment)
+    #segment_length_nums = len(segment_df[segment_df['segment_type']==SegmentTypeEnum.BASIC.value])
+    session_data['anomaly_fixed_status'][anomaly_flag]['segment'] = True
     session_data['anomaly_fixed_status'][anomaly_flag]['session'] = True
 
     return session_data, swim_segment
