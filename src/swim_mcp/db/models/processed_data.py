@@ -219,8 +219,8 @@ class FactSwimTraining(ProcessedData):
                                  values_callable=lambda e: [m.value for m in e]), 
                                  nullable=False,
                                  comment=f"泳池长度,可选：{[e.value for e in PoolLengthEnum]}")
-    personal_feeling = Column(String(200), comment="个人感觉"),
-    anomaly_flags = Column(JSON, default=list, comment='数据异常标签'),
+    personal_feeling = Column(String(200), comment="个人感觉")
+    anomaly_flags = Column(JSON, default=list, comment='数据异常标签')
     source_from = Column(SQLEnum(RawDataSourceEnum, native_enum=True,
                                  values_callable=lambda e: [m.value for m in e]),
                                  default=RawDataSourceEnum.MANUAL,
@@ -242,8 +242,8 @@ class FactSwimSegment(ProcessedData):
     
     segment_id = Column(Integer, primary_key=True, autoincrement=True, comment='泳段ID')
     training_record_id = Column(CHAR(14), nullable=False, comment='训练记录ID')
-    segment_start_time = Column(DateTime, comment='分段开始日期,格式：YYYY-MM-DD HH:MM:SS')                    # 新增
-    segment_end_time = Column(DateTime, comment='分段结束日期,格式：YYYY-MM-DD HH:MM:SS')                      # 新增
+    segment_start_time = Column(DateTime, comment='分段开始日期,格式：YYYY-MM-DD HH:MM:SS')  # 新增
+    segment_end_time = Column(DateTime, comment='分段结束日期,格式：YYYY-MM-DD HH:MM:SS')   # 新增
     group_id = Column(SmallInteger, comment='训练组编号')  # 训练组编号（新增）
     segment_number = Column(Integer, nullable=False, comment='泳段编号')
     segment_type = Column(SQLEnum(SegmentTypeEnum, native_enum=True,
@@ -256,7 +256,7 @@ class FactSwimSegment(ProcessedData):
     segment_swolf = Column(SmallInteger, comment='泳段SWOLF值')
     segment_stroke_count = Column(SmallInteger, comment='泳段划水次数')  # 新增
     segment_stroke_rate = Column(SmallInteger, comment='泳段泳姿频率,单位每秒')
-    segment_stroke_distance_cm = Column(Float, comment='泳段划水距离,单位厘米')   # 新增
+    segment_stroke_distance_cm = Column(SmallInteger, comment='泳段划水距离,单位厘米')   # 新增
     segment_avg_heart_rate = Column(SmallInteger, comment='泳段平均心率,单位BPM')
     segment_max_heart_rate = Column(SmallInteger, comment='泳段最大心率,单位BPM')
     segment_min_heart_rate = Column(SmallInteger, comment='泳段最小心率,单位BPM')  # 新增

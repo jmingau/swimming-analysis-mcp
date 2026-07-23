@@ -31,6 +31,7 @@ class ParseStatusEnum(str, enum.Enum):
     PENDING = '待解析'
     PARSED = '已解析'
     CONFIRMED = '已确认'
+    FINISHED = '已完成'
     ERROR = '解析错误'
 
 

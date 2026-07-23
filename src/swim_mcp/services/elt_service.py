@@ -1,27 +1,37 @@
 """
-ELT Service: raw_data.personal_swimming_data → processed_data fact
+ELT Service: raw_data → processed_data fact
 
-Flow:
-    1. Fetch unprocessed raw sessions
-    2. Ensure dim_date row exists for each session date
-    3. Resolve FK IDs (style, pool, training_type)
-    4. Transform and insert into fact_swim_training, fact_swim_segment and fact_heart_rate_zone
+Flows:
+    1. Manual upload:  raw_data.personal_swimming_data → fact (ELTService)
+    2. Auto-parse:     raw_data_swim_session / segment / heart_rate_zone → fact (AutoELTService)
 
 Usage:
     svc = ELTService(db_manager, llm_api_key, llm_base_url, llm_model_name)
     result = svc.process_raw_sessions(start_date, end_date, 100)
+
+    auto_svc = AutoELTService(db_manager)
+    result = auto_svc.process_auto_sessions(start_date, end_date, 100)
 """
 from typing import Generator
 from dataclasses import dataclass
-from sqlalchemy import select, delete
+from sqlalchemy import select, delete, update, insert
 from ..db.engine import DatabaseManager
 from ..db.models.raw_data import (
     RawPersonalSwimmingData,
+    RawDataSwimSession,
+    RawDataSwimSegment,
+    RawDataHeartRateZone,
+    RawDataFileMetadata,
 )
 from ..db.models.processed_data import (
     FactSwimSegment,
     FactHeartRateZone,
     FactSwimTraining
+)
+from ..db.enums import (
+    ConfirmStatusEnum,
+    RawSegmentWindowTypeEnum,
+    ParseStatusEnum,
 )
 from ..db.utils import get_upsert_stmt
 from ..utils.elt import (
@@ -31,6 +41,9 @@ from ..utils.elt import (
     FactSwimTrainingMap,
     FactSwimSegmentMap,
     FactHeartRateZoneMap,
+    FactSwimTrainingAutoTransformer,
+    FactSwimSegmentAutoTransformer,
+    FactHeartRateZoneAutoTransformer,
     to_datetime
 )
 from ..utils.llm import OpenAISwimSegmentParser
@@ -53,12 +66,90 @@ class ETLResult:
 
 
 # ---------------------------------------------------------------------------
-# ELT Service
+# Base ELT Service — shared DB / insert logic
 # ---------------------------------------------------------------------------
 
-class ELTService:
+class BaseELTService:
     """
-    Upload swiming data into raw_data.personal_swimming_data
+    ELT 服务基类：提供数据库管理与事实表写入能力。
+
+    Args:
+        db_manager: DatabaseManager
+    """
+    def __init__(self, db_manager: DatabaseManager):
+        self._db_manager = db_manager
+        self._fact_tables = {
+            "swim_segment": FactSwimSegment,
+            "swim_training": FactSwimTraining,
+            "swim_heart_rate_zone": FactHeartRateZone
+        }
+
+    # ------------------------------------------------------------------
+    # Shared insert
+    # ------------------------------------------------------------------
+
+    def insert_processed_sessions(self, processed_rows: dict[str, list]) -> ETLResult:
+        """
+        将转换后的维度数据写入 processed_data 事实表（幂等 upsert）。
+
+        Args:
+            processed_rows:
+                {
+                    "swim_training": [...],
+                    "swim_segment": [...],
+                    "swim_heart_rate_zone": [...]
+                }
+
+        Return:
+            ETLResult
+        """
+        from operator import itemgetter
+
+        result = ETLResult()
+        chunk_size = 1000
+        swim_training_data = processed_rows.get('swim_training')
+        if not swim_training_data:
+            result.success = True
+            result.message = "没有数据需要处理"
+            return result
+        with self._db_manager.write_session() as session:
+            record_ids = list(map(itemgetter("training_record_id"), swim_training_data))
+            insert_training = get_upsert_stmt(session, 
+                                              swim_training_data,
+                                              FactSwimTraining, 
+                                              ["training_record_id"],
+                                              "do_update")
+            _res = session.execute(insert_training)
+            if _res.rowcount > 0:
+                for table in ["swim_segment", "swim_heart_rate_zone"]:
+                    table_data = processed_rows.get(table)
+                    if not table_data:
+                        continue
+                    expected_count = len(table_data)
+                    model = self._fact_tables[table]
+                    _del_column = getattr(model, "training_record_id")
+                    delete_stmt = delete(model).where(_del_column.in_(record_ids))
+                    session.execute(delete_stmt)
+                    
+                    for i in range(0, expected_count, chunk_size):
+                        chunk = table_data[i:i+chunk_size]
+                        insert_stmt = get_upsert_stmt(session, chunk, model)
+                        session.execute(insert_stmt)
+                        if i > 0 and i % (chunk_size * 10) == 0:
+                            session.flush()
+            result.processed += _res.rowcount
+            result.skipped = len(swim_training_data) - result.processed                 
+
+        return result
+
+
+# ---------------------------------------------------------------------------
+# ELT Service — manual upload flow (LLM-based segment parsing)
+# ---------------------------------------------------------------------------
+
+class ELTService(BaseELTService):
+    """
+    Upload swimming data into raw_data.personal_swimming_data.
     Transforms raw swim sessions into the processed_data fact model.
 
     Args:
@@ -74,17 +165,12 @@ class ELTService:
                  llm_api_key: str, llm_base_url: str,
                  llm_model_name: str, llm_streaming: bool = False,
                  llm_batch_size: int = 10):
-        self._db_manager = db_manager
+        super().__init__(db_manager)
         self._llm_api_key = llm_api_key
         self._llm_base_url = llm_base_url
         self._llm_model_name = llm_model_name
         self._llm_streaming = llm_streaming
         self._llm_batch_size = llm_batch_size
-        self._fact_tables = {
-            "swim_segment": FactSwimSegment,
-            "swim_training": FactSwimTraining,
-            "swim_heart_rate_zone": FactHeartRateZone
-        }
 
     # ------------------------------------------------------------------
     # Public entry point
@@ -114,7 +200,7 @@ class ELTService:
                     "min_heart_rate": 80,
                     "pool_length": "50m",
                     "swolf": 100,
-                    "heart_rate_zone_distribution": ">159 : 0%, 00.0\n150 - 159 : 0%, 00.0\n141 - 150 : 0%, 00.0\n132 - 141 : 10%, 41.6\n<132 : 90%, 05'51",
+                    "heart_rate_zone_distribution": "...",
                     "moving_time": "01'50",
                     "rest_time": "",
                     "tss": 100,
@@ -183,7 +269,7 @@ class ELTService:
 
         Args:
             raw_rows: list[dict], Raw sessions
-            choices: enum [swim_training, swim_segment, swim_heart_rate_zone], Which fact models need to be transformed
+            choices: enum [swim_training, swim_segment, swim_heart_rate_zone]
         Returns:
             {
             "swim_training": list[dict],
@@ -252,90 +338,6 @@ class ELTService:
         return result
                    
 
-    def insert_processed_sessions(self, processed_rows: dict[str, list]) -> ETLResult:
-        """
-        Insert processed sessions into the processed_data dimensional model.
-
-        Args:
-            processed_rows: Processed sessions, look like this:
-                {
-                    "swim_training": [
-                        {
-                            "training_record_id": "2023-07-01",
-                            "date_id": "2023-07-01",
-                            "training_type_id": "swim",
-                            "training_plan_id": "none",
-                            "style_id": "freestyle",
-                            "medley_style_id": "none",
-                        }
-                    ],
-                    "swim_segment": [
-                        {
-                            "training_record_id": "2023-07-01",
-                            "segment": "1",
-                            "distance_meters": "100",
-                            "medley_style_name": "none",
-                            "style_name": "freestyle",
-                            "pool_length": "25"
-                        }
-                    ],
-                    "swim_heart_rate_zone": [
-                        {
-                            "training_record_id": "2023-07-01",
-                            "heart_rate_zone": "1",
-                            "total_duration": "100"
-                        }
-                    ]
-                }
-
-        Return:
-            ETLResult,object as follow:
-                {
-                    "processed": 1000,
-                    "skipped": 0,
-                    "failed": 0,
-                    "last_processed_record_date": "2023-07-01"
-                }
-        """
-        from operator import itemgetter
-
-        result = ETLResult()
-        chunk_size = 1000
-        swim_training_data = processed_rows.get('swim_training')
-        if not swim_training_data:
-            result.success = True
-            result.message = "没有数据需要处理"
-            return result
-        with self._db_manager.write_session() as session:
-            record_ids = list(map(itemgetter("training_record_id"), swim_training_data))
-            insert_training = get_upsert_stmt(session, 
-                                              swim_training_data,
-                                              FactSwimTraining, 
-                                              ["training_record_id"],
-                                              "do_update")
-            _res = session.execute(insert_training)
-            if _res.rowcount > 0:
-                for table in ["swim_segment", "swim_heart_rate_zone"]:
-                    table_data = processed_rows.get(table)
-                    if not table_data:
-                        continue
-                    expected_count = len(table_data)
-                    model = self._fact_tables[table]
-                    _del_column = getattr(model, "training_record_id")
-                    delete_stmt = delete(model).where(_del_column.in_(record_ids))
-                    session.execute(delete_stmt)
-                    
-                    for i in range(0, expected_count, chunk_size):
-                        chunk = table_data[i:i+chunk_size]
-                        insert_stmt = get_upsert_stmt(session, chunk, model)
-                        session.execute(insert_stmt)
-                        if i > 0 and i % (chunk_size * 10) == 0:
-                            session.flush()
-            result.processed += _res.rowcount
-            result.skipped = len(swim_training_data) - result.processed                 
-
-        return result
-
     def process_raw_sessions(self, start_date: str, end_date: str,
                              batch_size=0, choices: list=[]) -> ETLResult:
         """
@@ -364,5 +366,386 @@ class ELTService:
             eid = generate_error_id()
             logger.exception("[%s] process_raw_sessions failed: %s", eid, e)
             result.message = f"process_raw_sessions failed [{eid}]"
+
+        return result
+
+
+# ---------------------------------------------------------------------------
+# Auto ELT Service — auto-parse flow (no LLM needed)
+#   raw_data_swim_session / raw_data_swim_segment / raw_data_heart_rate_zone
+#   → fact_swim_training / fact_swim_segment / fact_heart_rate_zone
+# ---------------------------------------------------------------------------
+
+class AutoELTService(BaseELTService):
+    """
+    自动解析数据流的 ELT 服务。
+    仅依赖 DatabaseManager，无需 LLM 参数。
+
+    Args:
+        db_manager: DatabaseManager
+    """
+    def __init__(self, db_manager: DatabaseManager):
+        super().__init__(db_manager)
+
+    # ------------------------------------------------------------------
+    # Auto-flow methods
+    # ------------------------------------------------------------------
+
+    def load_auto_sessions(self, start_date: str, end_date: str,
+                           batch_size: int = 0,
+                           force: bool = False) -> Generator[list[dict], None, None]:
+        """
+        加载自动解析游泳会话，并预取分段与心率区间数据。
+
+        分段数据按会话级 stroke_count 决定 window_type：
+          - stroke_count == 0（无划臂，如打腿/分解练习）→ window_type = Lap
+          - stroke_count != 0（常规游进）            → window_type = PoolLength
+
+        Args:
+            start_date: 开始日期（含），为 None 时不限制开始日期
+            end_date: 结束日期（含），为 None 时不限制结束日期
+            batch_size: 每批加载的会话数，0 表示不分批
+            force: 强制模式，同时包含「已确认」和「已完成」的会话（默认仅「已确认」）
+        Yields:
+            每个元素为会话字典列表，字典额外携带 _segments / _zones 子列表
+        """
+        conditions = []
+        if start_date:
+            start_dt = to_datetime(start_date).strftime("%Y-%m-%d 00:00:00")
+            conditions.append(RawDataSwimSession.record_date >= start_dt)
+        if end_date:
+            end_dt = to_datetime(end_date).strftime("%Y-%m-%d 23:59:59")
+            conditions.append(RawDataSwimSession.record_date <= end_dt)
+
+        if force:
+            conditions.append(RawDataSwimSession.confirm_status.in_(
+                [ConfirmStatusEnum.CONFIRMED, ConfirmStatusEnum.FINISHED]))
+        else:
+            conditions.append(RawDataSwimSession.confirm_status == ConfirmStatusEnum.CONFIRMED)
+
+        with self._db_manager.read_session() as session:
+            stmt = select(RawDataSwimSession).where(
+                *conditions
+            ).order_by(RawDataSwimSession.record_date.asc())
+            if batch_size > 0:
+                stmt = stmt.execution_options(yield_per=batch_size)
+            for batch in session.scalars(stmt).partitions():
+                items = []
+                for s in batch:
+                    s_dict = s.to_dict(time_format=None)
+                    window_type = (
+                        RawSegmentWindowTypeEnum.LAP
+                        if (s.stroke_count or 0) == 0
+                        else RawSegmentWindowTypeEnum.POOL_LENGTH
+                    )
+                    segs = session.scalars(
+                        select(RawDataSwimSegment).where(
+                            RawDataSwimSegment.session_id == s.session_id,
+                            RawDataSwimSegment.window_type == window_type.value,
+                        )
+                    ).all()
+                    zones = session.scalars(
+                        select(RawDataHeartRateZone).where(
+                            RawDataHeartRateZone.session_id == s.session_id,
+                        )
+                    ).all()
+                    s_dict["_segments"] = [seg.to_dict(time_format=None) for seg in segs]
+                    s_dict["_zones"] = [z.to_dict(time_format=None) for z in zones]
+                    items.append(s_dict)
+                yield items
+
+    def transform_auto_sessions(self, items: list[dict],
+                                choices: list = []) -> dict[str, list[dict]]:
+        """
+        将自动解析会话转换为 processed_data 维度模型。
+
+        Args:
+            items: load_auto_sessions 产出的会话字典列表
+            choices: 需要转换的表，可选 [swim_training, swim_segment, swim_heart_rate_zone]
+        Returns:
+            {
+                "swim_training": [...],
+                "swim_segment": [...],
+                "swim_heart_rate_zone": [...]
+            }
+        """
+        result = {"swim_training": [], "swim_segment": [], "swim_heart_rate_zone": []}
+        effective = choices if choices else ["swim_training", "swim_segment", "swim_heart_rate_zone"]
+
+        with self._db_manager.read_session() as session:
+            training_transformer = FactSwimTrainingAutoTransformer(session)
+            seg_transformer = FactSwimSegmentAutoTransformer()
+            hr_transformer = FactHeartRateZoneAutoTransformer()
+
+            for item in items:
+                if "swim_training" in effective:
+                    result["swim_training"] += training_transformer.extract(item)
+                if "swim_segment" in effective and item.get("_segments"):
+                    result["swim_segment"] += seg_transformer.extract(
+                        item["session_id"], item["_segments"])
+                if "swim_heart_rate_zone" in effective and item.get("_zones"):
+                    result["swim_heart_rate_zone"] += hr_transformer.extract(
+                        item["_zones"], item["session_id"])
+
+        return result
+
+    def _update_completion_status(self, items: list[dict]) -> None:
+        """
+        ELT 完成后更新状态：
+          - raw_data_swim_session.confirm_status → 已完成
+          - raw_data_file_metadata.parse_status → 已完成
+        """
+        session_ids = [item["session_id"] for item in items]
+        all_file_ids = set()
+        for item in items:
+            file_ids = item.get("file_id", [])
+            if isinstance(file_ids, list):
+                all_file_ids.update(file_ids)
+
+        if not session_ids:
+            return
+
+        with self._db_manager.write_session() as session:
+            # 会话确认状态 → 已完成
+            session.execute(
+                update(RawDataSwimSession)
+                .where(RawDataSwimSession.session_id.in_(session_ids))
+                .values(confirm_status=ConfirmStatusEnum.FINISHED,
+                        confirmed_at=datetime.now())
+            )
+            # 关联原始文件解析状态 → 已完成
+            if all_file_ids:
+                session.execute(
+                    update(RawDataFileMetadata)
+                    .where(RawDataFileMetadata.file_id.in_(list(all_file_ids)))
+                    .values(parse_status=ParseStatusEnum.FINISHED)
+                )
+
+    # ------------------------------------------------------------------
+    # Fact 表合并写入（复用 PK，非 delete-all-then-insert）
+    # ------------------------------------------------------------------
+
+    def _merge_fact_segments(
+        self, session, record_ids: list[str], new_segments: list[dict]
+    ) -> None:
+        """按 training_record_id 分组后，采用 _split_segments_with_existing 的
+        位置对齐策略合并 Segment：查询已有行，新旧按 start_time 排序后，前 N
+        行复用已有 PK 做 update，多余新行 insert，多余旧行 delete。
+        """
+        if not new_segments:
+            return
+
+        # ── 查询已有 Segment ──
+        existing_rows = session.scalars(
+            select(FactSwimSegment).where(
+                FactSwimSegment.training_record_id.in_(record_ids)
+            ).order_by(FactSwimSegment.training_record_id.asc(),
+                       FactSwimSegment.segment_start_time.asc())
+        ).all()
+
+        old_by_rid: dict[str, list[dict]] = {}
+        for e in existing_rows:
+            old_by_rid.setdefault(e.training_record_id, []).append(
+                e.to_dict(time_format=None)
+            )
+
+        # ── 新数据分组并排序 ──
+        new_sorted = sorted(new_segments,
+                            key=lambda s: (s["training_record_id"],
+                                           s.get("segment_start_time", "")))
+        new_by_rid: dict[str, list[dict]] = {}
+        for s in new_sorted:
+            new_by_rid.setdefault(s["training_record_id"], []).append(s)
+
+        insert_list: list[dict] = []
+        update_list: list[dict] = []
+        del_ids: list[int] = []
+
+        for rid in record_ids:
+            new_rows = new_by_rid.get(rid, [])
+            old_rows = old_by_rid.get(rid, [])
+
+            if not new_rows:
+                del_ids.extend(r["segment_id"] for r in old_rows)
+                continue
+            if not old_rows:
+                insert_list.extend(new_rows)
+                continue
+
+            n_new = len(new_rows)
+            n_old = len(old_rows)
+            diff = n_new - n_old
+
+            if diff > 0:
+                # 新增行更多：前 n_old 行复用旧 PK → update，余下 → insert
+                for i in range(n_old):
+                    new_rows[i]["segment_id"] = old_rows[i]["segment_id"]
+                update_list.extend(new_rows[:n_old])
+                insert_list.extend(new_rows[n_old:])
+            elif diff < 0:
+                # 旧行更多：全部新行复用旧 PK → update，多余旧行 → delete
+                for i in range(n_new):
+                    new_rows[i]["segment_id"] = old_rows[i]["segment_id"]
+                update_list.extend(new_rows)
+                del_ids.extend(r["segment_id"] for r in old_rows[n_new:])
+            else:
+                # 等长：逐行复用 PK → update
+                for i in range(n_new):
+                    new_rows[i]["segment_id"] = old_rows[i]["segment_id"]
+                update_list.extend(new_rows)
+
+        # ── 执行 ──
+        if del_ids:
+            session.execute(
+                delete(FactSwimSegment).where(
+                    FactSwimSegment.segment_id.in_(del_ids)
+                )
+            )
+        if update_list:
+            session.execute(
+                get_upsert_stmt(session, update_list, FactSwimSegment,
+                                ["segment_id"], "do_update")
+            )
+        if insert_list:
+            clean = [{k: v for k, v in r.items() if k != "segment_id"}
+                     for r in insert_list]
+            session.execute(insert(FactSwimSegment).values(clean))
+
+    def _merge_fact_hr_zones(
+        self, session, record_ids: list[str], new_zones: list[dict]
+    ) -> None:
+        """按 (training_record_id, heart_rate_zone_type) 匹配合并 HR zone 数据。
+
+        匹配到的行复用已有 zone_record_id 做 update；新出现的 insert；
+        旧数据中已不存在的新数据 → delete。
+        """
+        if not new_zones:
+            return
+
+        # ── 查询已有 Zone ──
+        existing_rows = session.scalars(
+            select(FactHeartRateZone).where(
+                FactHeartRateZone.training_record_id.in_(record_ids)
+            )
+        ).all()
+
+        old_map: dict[tuple, dict] = {}
+        for e in existing_rows:
+            key = (e.training_record_id, e.heart_rate_zone_type)
+            old_map[key] = e.to_dict(time_format=None)
+
+        new_map: dict[tuple, dict] = {}
+        for z in new_zones:
+            key = (z["training_record_id"], z["heart_rate_zone_type"])
+            new_map[key] = z
+
+        all_keys = set(old_map.keys()) | set(new_map.keys())
+        update_list: list[dict] = []
+        insert_list: list[dict] = []
+        del_ids: list[int] = []
+
+        for key in all_keys:
+            if key in new_map and key in old_map:
+                row = new_map[key]
+                row["zone_record_id"] = old_map[key]["zone_record_id"]
+                update_list.append(row)
+            elif key in new_map:
+                insert_list.append(new_map[key])
+            elif key in old_map:
+                del_ids.append(old_map[key]["zone_record_id"])
+
+        # ── 执行 ──
+        if del_ids:
+            session.execute(
+                delete(FactHeartRateZone).where(
+                    FactHeartRateZone.zone_record_id.in_(del_ids)
+                )
+            )
+        if update_list:
+            session.execute(
+                get_upsert_stmt(session, update_list, FactHeartRateZone,
+                                ["zone_record_id"], "do_update")
+            )
+        if insert_list:
+            clean = [{k: v for k, v in r.items() if k != "zone_record_id"}
+                     for r in insert_list]
+            session.execute(insert(FactHeartRateZone).values(clean))
+
+    def _insert_auto_fact_data(self, processed_rows: dict[str, list]) -> ETLResult:
+        """写入自动解析流事实数据，子表使用 merge-by-PK 策略。"""
+        from operator import itemgetter
+
+        result = ETLResult()
+        swim_training_data = processed_rows.get('swim_training')
+        if not swim_training_data:
+            result.success = True
+            result.message = "没有数据需要处理"
+            return result
+
+        with self._db_manager.write_session() as session:
+            # 1. 主表：upsert by training_record_id（与旧流一致）
+            record_ids = list(map(itemgetter("training_record_id"), swim_training_data))
+            insert_training = get_upsert_stmt(session, swim_training_data,
+                                              FactSwimTraining,
+                                              ["training_record_id"], "do_update")
+            _res = session.execute(insert_training)
+            result.processed = _res.rowcount
+            result.skipped = len(swim_training_data) - result.processed
+
+            if _res.rowcount <= 0:
+                return result
+
+            # 2. Segments：merge-by-position（复用已有 PK / insert 新增 / delete 多余旧行）
+            seg_data = processed_rows.get('swim_segment')
+            if seg_data:
+                self._merge_fact_segments(session, record_ids, seg_data)
+
+            # 3. Heart Rate Zones：merge-by-zone_type
+            hr_data = processed_rows.get('swim_heart_rate_zone')
+            if hr_data:
+                self._merge_fact_hr_zones(session, record_ids, hr_data)
+
+        return result
+
+    def process_auto_sessions(self, start_date: str, end_date: str,
+                              batch_size: int = 0, choices: list = [],
+                              force: bool = False) -> ETLResult:
+        """
+        处理自动解析数据流：raw_data → processed_data 维度模型。
+
+        与 ELTService.process_raw_sessions 平行，数据源为 raw_data_swim_session 等，
+        主表按 training_record_id 幂等 upsert，子表使用 merge-by-PK 策略（复用已有主键）。
+
+        Args:
+            force: 强制模式，对「已确认」和「已完成」的会话都执行 ELT（默认仅「已确认」）
+        """
+        result = ETLResult()
+        try:
+            result.message = "No data to process"
+            for items in self.load_auto_sessions(start_date, end_date, batch_size, force=force):
+                processed_rows = self.transform_auto_sessions(items, choices)
+                _r = self._insert_auto_fact_data(processed_rows)
+                if _r.processed > 0:
+                    self._update_completion_status(items)
+                result.processed += _r.processed
+                result.skipped += _r.skipped
+                last_session = items[-1]
+                last_record_date = last_session.get("record_date")
+                result.last_processed_record_date = (
+                    last_record_date.strftime("%Y-%m-%d %H:%M:%S")
+                    if isinstance(last_record_date, datetime) else last_record_date
+                )
+                result.message = (
+                    "Processed auto sessions from {} to {}, processed {} rows, "
+                    "skipped {} rows.".format(start_date, end_date,
+                                              result.processed, result.skipped)
+                )
+            result.success = True
+        except Exception as e:
+            result.failed = result.processed + result.skipped
+            result.last_processed_record_date = None
+            eid = generate_error_id()
+            logger.exception("[%s] process_auto_sessions failed: %s", eid, e)
+            result.message = f"process_auto_sessions failed [{eid}]"
 
         return result

@@ -5,10 +5,15 @@ ETL 模块
 from datetime import datetime
 from dataclasses import dataclass
 from typing import Any
+import math
 from sqlalchemy.orm import Session
 from sqlalchemy import select, insert
 from ..db.models.base import ProcessedData
-from ..db.enums import PoolLengthEnum
+from ..db.enums import (
+    PoolLengthEnum,
+    RawDataSourceEnum,
+    SegmentTypeEnum,
+)
 from ..db.models.processed_data import (
     DimDate,
     DimSwimStyles,
@@ -18,6 +23,30 @@ from ..db.models.processed_data import (
 )
 from .llm import SwimSegmentParser
 import re, os
+import numpy as np
+import pandas as pd
+
+
+def _to_python_scalar(value):
+    """
+    将 numpy / pandas 标量转换为标准 Python 类型（int / float / None / datetime）。
+    ELT 使用 pandas 处理数据时，数值列会被转为 numpy 类型，写入数据库前必须还原。
+    """
+    if value is None:
+        return None
+    if isinstance(value, (np.integer,)):
+        return int(value)
+    if isinstance(value, (np.floating,)):
+        f = float(value)
+        return f if not np.isnan(f) else None
+    if isinstance(value, (np.bool_,)):
+        return bool(value)
+    # pandas 将 None 列提升为 float64 后出现 NaN（可能为 python float）
+    if isinstance(value, float) and math.isnan(value):
+        return None
+    if isinstance(value, pd.Timestamp):
+        return value.to_pydatetime()
+    return value
 
 
 # ----------
@@ -381,6 +410,174 @@ class FactHeartRateZoneTransformer(Transformer):
             })
         
         return results
+
+
+# ---------------------------------------------------------------------------
+# 新数据流（自动解析）转换器
+#   数据源：raw_data_swim_session / raw_data_swim_segment / raw_data_heart_rate_zone
+#   目标表：fact_swim_training / fact_swim_segment / fact_heart_rate_zone
+#   维度处理（日期/泳姿/混合类型/练习类型/练习计划）与旧数据流一致。
+# ---------------------------------------------------------------------------
+
+class FactSwimTrainingAutoTransformer(FactSwimTrainingTransformer):
+    """
+    训练事实表转换器（自动解析数据流）
+    raw_data_swim_session → fact_swim_training
+
+    维度解析逻辑与旧数据流 FactSwimTrainingTransformer 完全一致，
+    仅数据源字段名不同，且固定 source_from = RawDataSourceEnum.AUTO。
+    """
+    def __init__(self, write_session: Session):
+        # 不调用父类 __init__（其依赖旧数据字段映射），仅初始化维度解析所需属性
+        self._write_session = write_session
+        self._dim_id_cache: dict = {}
+
+    def extract(self, session_row: dict) -> list:
+        """
+        提取训练事实数据
+
+        Args:
+            session_row: RawDataSwimSession.to_dict() 的结果（datetime 保留为 datetime）
+        """
+        row = session_row
+        result = {
+            "training_record_id": row.get("session_id"),
+            "date_id": self._get_dim_id(row, "record_date", DimDate, "full_date", "date_id", True),
+            "style_id": self._get_dim_id(row, "swim_style", DimSwimStyles, "style_name", "style_id"),
+            "medley_style_id": self._get_dim_id(row, "medley_style", DimSwimCombinations,
+                                                "combination_name", "combination_id"),
+            "training_type_id": self._get_dim_id(row, "training_type", DimTrainingTypes,
+                                                  "training_type_name", "training_type_id"),
+            "training_plan_id": self._get_dim_id(row, "training_plan", DimTrainingPlans,
+                                                  "training_plan_name", "training_plan_id"),
+            "distance_meters": row.get("distance_meters"),
+            "total_duration_seconds": row.get("duration_seconds"),
+            "avg_pace_seconds_per_100m": row.get("avg_pace_seconds_per_100m"),
+            "swolf_raw": row.get("avg_swolf"),
+            "swolf_normalized_25m": self._normalize_swolf(
+                row, "avg_swolf", float(os.getenv("SWOLF_NORMALIZED_25M_RATE", 0.5)), "pool_length"),
+            "avg_heart_rate": row.get("avg_heart_rate"),
+            "max_heart_rate": row.get("max_heart_rate"),
+            "min_heart_rate": row.get("min_heart_rate"),
+            "stroke_count": row.get("stroke_count"),
+            "stroke_rate": row.get("stroke_rate"),
+            "stroke_distance": row.get("stroke_distance_cm"),
+            "calories_burned": row.get("calories_burned"),
+            "water_temperature": row.get("water_temperature_c"),
+            "moving_time_seconds": row.get("moving_time"),
+            "rest_time_seconds": row.get("rest_time"),
+            "tss_seconds": row.get("tss"),
+            "epoc": row.get("epoc"),
+            "pte": row.get("pte"),
+            "pool_length": map_pool_length(row["pool_length"]) if row.get("pool_length") else None,
+            "personal_feeling": row.get("personal_feeling"),
+            "anomaly_flags": row.get("anomaly_flags"),
+            "source_from": RawDataSourceEnum.AUTO.value,
+        }
+        return [result]
+
+
+class FactSwimSegmentAutoTransformer:
+    """
+    分段事实表转换器（自动解析数据流）
+    raw_data_swim_segment → fact_swim_segment
+
+    规则：
+      1. 仅保留「基本 / 手动」类型的分段数据
+      2. 按开始时间排序后，重置连续的 segment_number
+      3. 计算划距 segment_stroke_distance_cm（get_avg_stroke_distance_cm）
+      4. 依据空闲分段边界计算 group_id（含空闲分段参与分组判定，输出时排除空闲）
+    """
+    _KEEP_TYPES = [SegmentTypeEnum.BASIC.value, SegmentTypeEnum.MANUAL.value]
+    _IDLE_TYPE = SegmentTypeEnum.IDLE.value
+
+    def extract(self, session_id: str, segment_rows: list) -> list:
+        """
+        提取分段事实数据
+
+        Args:
+            session_id: 训练记录ID（= raw_data_swim_session.session_id）
+            segment_rows: 该会话下（已按 window_type 过滤）的 RawDataSwimSegment.to_dict() 列表，
+                          datetime 字段保留为 datetime
+        """
+        if not segment_rows:
+            return []
+
+        need_map = {
+            "session_id": "training_record_id",
+            "start_time": "segment_start_time",
+            "end_time": "segment_end_time",
+            "segment_type": "segment_type",
+            "swim_style": "segment_stroke",
+            "distance_meters": "segment_distance_meters",
+            "duration_seconds": "segment_duration_seconds",
+            "avg_pace_seconds_per_100m": "segment_pace_seconds_per_100m",
+            "avg_swolf": "segment_swolf",
+            "stroke_count": "segment_stroke_count",
+            "stroke_rate": "segment_stroke_rate",
+            "avg_heart_rate": "segment_avg_heart_rate",
+            "max_heart_rate": "segment_max_heart_rate",
+            "min_heart_rate": "segment_min_heart_rate",
+            "calories_burned": "segment_calories_burned",
+            "water_temperature_c": "segment_water_temperature"
+        }
+        df = pd.DataFrame(segment_rows, columns=need_map.keys())
+        df['start_time'] = pd.to_datetime(df['start_time'])
+        df['end_time'] = pd.to_datetime(df['end_time'])
+
+        # 按开始时间排序（空闲分段也需参与分组边界判定）
+        df = df.sort_values("start_time", kind="stable").reset_index(drop=True)
+
+        # 参照 _split_and_count_event_strokes 的累积和分组方式：
+        #   空闲分段 = 分割点；is_idle.cumsum() 自然形成分组窗口
+        #   raw_group = cumsum + 1 使得首行非空闲时从 1 开始
+        #   首行为空闲时 raw_group 会出现跳跃（如 2,2,2…），
+        #   过滤后通过 rank(method='dense') 重映射为连续的 1,2,3…
+        is_idle = df["segment_type"] == self._IDLE_TYPE
+        df["raw_group"] = is_idle.cumsum() + 1
+
+        # 仅输出「基本 / 手动」分段，排除空闲
+        out = df[~is_idle & df["segment_type"].isin(self._KEEP_TYPES)].reset_index(drop=True)
+        # 重映射 group_id 为从 1 开始的连续整数
+        out["group_id"] = out["raw_group"].rank(method="dense").astype(int)
+        del out['raw_group']
+        # 重置连续 segment_number
+        out["segment_number"] = range(1, len(out) + 1)
+
+        # 计算划距（厘米）；无划次时返回 0
+        out["segment_stroke_distance_cm"] = np.where(
+            out['stroke_count'] != 0,
+            (out['distance_meters'] / out['stroke_count'] * 100).round(),
+            0   # 分母为0时的默认值，也可设为 np.nan
+        ).astype(int)
+        out.rename(columns=need_map, inplace=True)
+        facts = out.replace({np.nan: None, pd.NaT: None}).to_dict(orient="records")
+
+        return facts
+
+
+class FactHeartRateZoneAutoTransformer:
+    """
+    心率区间事实表转换器（自动解析数据流）
+    raw_data_heart_rate_zone → fact_heart_rate_zone（直接提取转换）
+    """
+    def extract(self, zone_rows: list, session_id: str) -> list:
+        """
+        提取心率区间事实数据
+
+        Args:
+            zone_rows: 该会话下的 RawDataHeartRateZone.to_dict() 列表
+            session_id: 训练记录ID（= raw_data_heart_rate_zone.session_id）
+        """
+        facts = []
+        for z in zone_rows:
+            facts.append({
+                "training_record_id": session_id,
+                "heart_rate_zone_type": z.get("zone_name"),
+                "zone_time_percentage": z.get("zone_percentage"),
+                "zone_cumulative_time_seconds": z.get("zone_seconds"),
+            })
+        return facts
 
 
 # -----------
