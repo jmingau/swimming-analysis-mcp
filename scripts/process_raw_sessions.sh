@@ -23,8 +23,14 @@ echo "📁 工作目录: $(pwd)"
 echo ""
 
 # 运行数据处理脚本
+echo "🏃‍♀️ 运行处理手动上传的游泳数据"
 VENV_PYTHON="$SCRIPT_DIR/../.venv/bin/python3"
 "$VENV_PYTHON" process_raw_sessions.py -c
+echo ""
+
+echo "🏃‍♀️ 运行处理自动解析的游泳数据"
+"$VENV_PYTHON" process_auto_sessions.py -c
+echo ""
 
 # 记录处理状态
 EXIT_CODE=$?

@@ -70,10 +70,9 @@ def main(start, end, record_ids, batch_size, env, cron):
                 end = end.date() if end else datetime.now().date()
                 if start > end:
                     raise click.UsageError(f"输入的结束日期小于定时任务的下次计算开始日期！{start} > {end}")
-                next_processing_date = datetime.strptime(process_raw_cache.get("next_processing_date"),
-                                                          "%Y-%m-%d").date()
+                next_processing_date = _last_record_date.date()
                 if next_processing_date <= start:
-                    logger.info(f"下次计算开始日期{start_date}要晚于或是ELT处理数据的下次日期{next_processing_date}！不需要再处理")
+                    logger.info(f"下次计算开始日期{start_date}要晚于或是ELT处理数据的最新记录日期{next_processing_date}！不需要再处理")
                     exit(0)
                 end = next_processing_date if end>next_processing_date else end # 根据ELT处理数据定时任务结果，决定计算结束日期
                 _func_params.append(start)
