@@ -150,6 +150,9 @@ SwimRecord (单个游泳记录)
 
 SwimSegment (单个分段记录)
 ├── record_number: str                     # 所属训练记录的编号 "YYYYMMDDHHmmss"
+├── start_time: datetime                   # 分段开始时间，格式："YYYY-MM-DD HH:mm:ss"
+├── end_time: datetime                     # 分段结束时间，格式："YYYY-MM-DD HH:mm:ss"
+├── group_number: int                      # 所属训练组编号，如是持续游，则所有分段都为 1，间歇游则从 1 开始递增
 ├── segment_number: int                    # 分段序号（从 1 开始）
 ├── segment_type: str                      # 分段类型："基本" | "聚合" | "手动"
 │   # "基本"：手表原始记录的每一圈（通常 25m 或 50m），由自动转身检测触发
@@ -158,15 +161,17 @@ SwimSegment (单个分段记录)
 │
 ├── segment_distance: int                  # 该分段距离（米），时间训练时为 0
 ├── segment_duration: float                # 该分段用时（秒）
-├── segment_stroke: str                    # 该分段泳姿/混合标识
+├── segment_swim_style: str                # 该分段泳姿/混合标识
 │   # 单项泳姿："自由泳" | "蛙泳" | "蝶泳" | "仰泳"
 │   # 混合泳："混合泳-自蛙" | "混合泳-标准" 等
 │   # 手动训练可能带动作名，如 "蝶泳-垂直打腿"
 │
-├── segment_pace: float                    # 该分段配速（秒/100m），距离为 0 时为 0.0
+├── segment_avg_pace_per_100m: float       # 该分段配速（秒/100m），距离为 0 时为 0.0
+├── segment_stroke_count: int              # 该分段划水次数，0 表示无划臂训练
 │
 ├── 划水效率（无划臂训练时为 0）
 │   ├── segment_swolf: int                 # 该分段 SWOLF 值，0 表示不适用
+│   ├── segment_stroke_distance_cm         # 该分段划水距离（厘米），0 表示不适用
 │   └── segment_stroke_rate: int           # 该分段划频（次/分钟），0 表示不适用
 │
 └── 心率（未提供时为 0）
