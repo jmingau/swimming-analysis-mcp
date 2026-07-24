@@ -6,14 +6,14 @@ from sqlalchemy import (Column, String, Integer, SmallInteger, BigInteger, Enum 
                         CHAR, DateTime, Float, UniqueConstraint, JSON, Index)
 from datetime import datetime
 from .base import RawData
-from ..enums import (RawFileTypeEnum, ParseStatusEnum,
+from ..enums import (RawFileTypeEnum, ParseStatusEnum, RawManualDataStatusEnum,
                      PoolLengthEnum, ConfirmStatusEnum, SegmentTypeEnum,
                      HeartZoneEnum, RawSegmentWindowTypeEnum)
 
 
 class RawPersonalSwimmingData(RawData):
     """
-    Raw data from personal swimming data.
+    Raw data from personal swimming data. （人工录入的数据）
     """
     __tablename__ = 'raw_personal_swimming_data'
     __table_args__ = (
@@ -47,6 +47,11 @@ class RawPersonalSwimmingData(RawData):
     temperature = Column(SmallInteger, comment="水温,单位摄氏度")
     personal_feeling = Column(String(200), comment="个人感觉")
     remark = Column(String(2000), comment="其他信息")
+    anomaly_flags = Column(JSON, default=list, comment="异常标记")
+    process_status = Column(SQLEnum(RawManualDataStatusEnum, native_enum=True, 
+                                values_callable=lambda e: [m.value for m in e]),
+                                default=RawManualDataStatusEnum.PENDING,
+                        comment=f"数据处理状态：{[e.value for e in RawManualDataStatusEnum]}")
     created_at = Column(DateTime, default=datetime.now, comment='创建时间')
 
 

@@ -26,6 +26,13 @@ class RawFileTypeEnum(str, enum.Enum):
         return self.value
 
 
+class RawManualDataStatusEnum(str, enum.Enum):
+    """人工录入的数据处理状态"""
+    PENDING = '待处理'
+    ERROR = '处理错误'
+    FINISHED = '已完成'
+
+
 class ParseStatusEnum(str, enum.Enum):
     """Parse status categories"""
     PENDING = '待解析'
