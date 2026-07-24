@@ -994,14 +994,19 @@ class CoachingService:
         sorted_ids = sorted(set(record_ids))
         stmt = select(
             FactSwimSegment.training_record_id.label("record_number"),
+            FactSwimSegment.segment_start_time.label("start_time"),
+            FactSwimSegment.segment_end_time.label("end_time"),
+            FactSwimSegment.group_id.label("group_number"),
             FactSwimSegment.segment_number,
             FactSwimSegment.segment_type,
             FactSwimSegment.segment_distance_meters.label("segment_distance"),
             FactSwimSegment.segment_duration_seconds.label("segment_duration"),
-            FactSwimSegment.segment_stroke.label("segment_stroke"),
+            FactSwimSegment.segment_stroke.label("segment_swim_style"),
             FactSwimSegment.segment_swolf,
+            FactSwimSegment.segment_stroke_count,
             FactSwimSegment.segment_stroke_rate,
-            FactSwimSegment.segment_pace_seconds_per_100m.label("segment_pace"),
+            FactSwimSegment.segment_pace_seconds_per_100m.label("segment_avg_pace_per_100m"),
+            FactSwimSegment.segment_stroke_distance_cm,
             FactSwimSegment.segment_avg_heart_rate.label("segment_heart_rate"),
             FactSwimSegment.segment_max_heart_rate.label("segment_max_heart_rate")
         ).where(
