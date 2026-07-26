@@ -89,6 +89,7 @@ class FactSwimTrainingMap(FactFieldMap):
     pte: str
     pool_length: str
     personal_feeling: str
+    anomaly_flags: str
 
 
 @dataclass
@@ -185,7 +186,8 @@ class FactSwimTrainingTransformer(Transformer):
                         "epoc": (self._get_value, []),
                         "pte": (self._get_value, []),
                         "pool_length": (self._get_pool_length, []),
-                        "personal_feeling": (self._get_value, [])
+                        "personal_feeling": (self._get_value, []),
+                        "anomaly_flags": (self._get_value, [])
                     }
     
     def extract(self, row: dict) -> list:
@@ -286,28 +288,18 @@ class FactSwimTrainingTransformer(Transformer):
 
 class FactSwimSegmentTransformer(Transformer):
     """
-    分段数据事实表转换器
+    分段数据事实表转换器（旧数据流，LLM 提取）
     """
     def __init__(self, fields_map: FactSwimSegmentMap, 
                  data_parser: SwimSegmentParser,
                  batch_size: int = 10):
-        """
-        初始化转换器
-
-        Args:
-            fields_map: 字段映射关系，格式：{field_name: key in data row}
-            data_parser: 数据解析器
-            batch_size: 批量大小
-        """
         self._fields_map = fields_map
         self._data_parser = data_parser
         self._batch_size = batch_size
         self._buffer = []
 
     def extract(self, row: dict) -> list:
-        """
-        提取分段数据
-        """
+        """提取分段数据"""
         segment = row.get(self._fields_map.segment, None)
         if segment:
             params = {
@@ -323,14 +315,65 @@ class FactSwimSegmentTransformer(Transformer):
         return self.flush() if len(self._buffer) >= self._batch_size else []
     
     def flush(self) -> list:
-        """
-        刷新数据
-        """
+        """刷新缓冲区，LLM 提取后计算 stroke相关数据"""
         result = []
         if self._buffer:
-            result = self._data_parser.extract(self._buffer)
+            raw_segments = self._data_parser.extract(self._buffer)
+            result = self._compute_stroke_metric(raw_segments)
             self._buffer = []
         return result
+
+    def _compute_stroke_metric(self, segments: list) -> list:
+        """按规则计算 stroke相关的数据：
+        - stroke_count: 划臂数
+        - stroke_distance_cm: 划距
+        - avg_pace_seconds_per_100m: 平均pace
+
+        """
+        if not segments:
+            return segments
+
+        df = pd.DataFrame(segments)
+        if "training_record_id" not in df.columns or "group_id" not in df.columns:
+            return segments
+
+        # ── 计算划次与划距（原在 OpenAISwimSegmentParser 中，现移至此处）──
+        if "segment_swolf" in df.columns and "segment_duration_seconds" in df.columns:
+            is_agg_mask = df['segment_type'] == SegmentTypeEnum.AGGREGATE.value
+            is_basic_mask = df['segment_type'] == SegmentTypeEnum.BASIC.value
+            stroke_mask = (df["segment_swolf"] > 0) & is_basic_mask
+
+            # 初始化 stroke_count
+            df["segment_stroke_count"] = 0
+
+            # 计算基本段的 stroke_count（仅当 swolf > 0）
+            df.loc[stroke_mask, "segment_stroke_count"] = (
+                df.loc[stroke_mask, 'segment_swolf'] - df.loc[stroke_mask, 'segment_duration_seconds']
+            ).round().astype(int)
+
+            # 聚合段的 stroke_count = 同组所有基本段的 stroke_count 之和
+            if is_agg_mask.any():
+                # 计算每个 (training_record_id, group_id) 下基本段的 stroke_count 总和
+                group_sums = df[is_basic_mask].groupby(['training_record_id', 'group_id'])['segment_stroke_count'].sum()
+                
+                # 将聚合段的多重索引与 group_sums 对齐并赋值
+                agg_idx = df[is_agg_mask].set_index(['training_record_id', 'group_id']).index
+                df.loc[is_agg_mask, 'segment_stroke_count'] = group_sums.reindex(agg_idx).values
+                
+            df["segment_stroke_distance_cm"] = np.where(
+                df["segment_stroke_count"] != 0,
+                (df["segment_distance_meters"]
+                 / df["segment_stroke_count"] * 100).round(),
+                0,
+            ).astype(int)
+            df["segment_pace_seconds_per_100m"] = np.where(
+                df["segment_distance_meters"] != 0,
+                (df["segment_duration_seconds"]
+                    / df["segment_distance_meters"] * 100).round(2),
+                0,
+            ).astype(float)
+
+        return df.replace({np.nan: None, pd.NaT: None}).to_dict("records")
     
 
 class FactHeartRateZoneTransformer(Transformer):
@@ -485,7 +528,7 @@ class FactSwimSegmentAutoTransformer:
     规则：
       1. 仅保留「基本 / 手动」类型的分段数据
       2. 按开始时间排序后，重置连续的 segment_number
-      3. 计算划距 segment_stroke_distance_cm（get_avg_stroke_distance_cm）
+      3. 计算划距 segment_stroke_distance_cm（矢量化 np.where）
       4. 依据空闲分段边界计算 group_id（含空闲分段参与分组判定，输出时排除空闲）
     """
     _KEEP_TYPES = [SegmentTypeEnum.BASIC.value, SegmentTypeEnum.MANUAL.value]

@@ -2074,7 +2074,12 @@ def _validate_anomaly_rest_time(swim_session: Dict[str, Any],
                     poollength_seg_df.loc[mid_idx, 'stroke_count'] = mid_stroke_count
                     poollength_seg_df.loc[mid_idx, 'avg_swolf'] = round(mid_stroke_count + middle_seconds)
                     index_groups = [mid_idx, merge_idx]
-                    need_human_merge = False
+                    # 安全起见，只有不存在多拆单圈错误，或者存在多拆单圈错误但已修复时才允许合并
+                    # 否则，给出组合信息，等待人工处理
+                    can_do_merge = (RawParseAnomalyFlags.SPLIT_MERGE.value not in anomaly_flags or
+                                    (RawParseAnomalyFlags.SPLIT_MERGE.value in anomaly_fixed_status and
+                                        anomaly_fixed_status[RawParseAnomalyFlags.SPLIT_MERGE.value].get('segment', False)))
+                    need_human_merge = not can_do_merge
                 adjust_info['merge_groups'].append({'position':'middle', 'index_groups':index_groups, 
                                                     'need_human_merge':need_human_merge})
                 adjust_info['total_adjust_seconds'] += float(middle_seconds)

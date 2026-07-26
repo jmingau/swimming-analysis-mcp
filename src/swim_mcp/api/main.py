@@ -83,6 +83,7 @@ class SwimSessionInput(BaseModel):
     temperature: int
     personal_feeling: str | None = None
     remark: str | None = None
+    anomaly_flags: list[str] | None = None
 
 # ── Health ────────────────────────────────────────────────────────────────────
 

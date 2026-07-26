@@ -6,6 +6,7 @@ from openai import OpenAI
 from typing_extensions import TypedDict
 from typing import List
 from pathlib import Path
+
 import json, os
 
 
@@ -20,6 +21,19 @@ def read_system_prompt(file_path: str) -> str:
     return None
 
 
+def read_function_schema(file_path: str) -> str:
+    """通过文件读取函数定义，要求文件JSON格式"""
+    _path = Path(file_path)
+    if _path.exists():
+        ext = Path(file_path).suffix.lower()
+        if ext.lower() == ".json":
+            try:
+                return json.loads(_path.read_text())
+            except json.JSONDecodeError:
+                pass
+    return None
+
+
 # ------------------
 # classes
 # ------------------
@@ -27,11 +41,11 @@ class SwimSegmentData(TypedDict):
     """游泳记录分段数据信息"""
     training_record_id: str # 游泳记录ID
     segment_number: int  # 分段顺序号
+    group_id: int  # 分段组ID
     segment_type: str  # 分段类型（'基本', '聚合', '手动'）
     segment_stroke: str  # 泳姿
     segment_distance_meters: int  #分段距离（米）
     segment_duration_seconds: float  # 分段用时（秒）
-    segment_pace_seconds_per_100m: float # 分段百米配速（秒
     segment_swolf: int  # 分段的SWOLF
     segment_avg_heart_rate: int  # 分段平均心率
     segment_max_heart_rate: int  # 分段最大心率
@@ -63,33 +77,149 @@ class SwimSegmentParser:
     def _system_prompt(self):
         prompt_file = os.getenv('SWIM_LLM_SEGMENT_PROMPT_FILE')
         prompt = read_system_prompt(prompt_file) if prompt_file else None
-        return prompt or """你是游泳数据提取助手。从分段备注中提取结构化数据，返回所有有效分段的平坦列表（每个分段包含 `training_record_id`）。
+        return prompt or """你是游泳数据提取助手。从分段备注中提取结构化数据，返回所有有效分段的平坦列表（每个分段包含 `training_record_id`、`group_id`）。
 
 ### 分段存在性判断
 一个分段被视为**有效分段**，必须满足以下**任一条件**：
 - **条件A（常规分段）**：分段备注中同时包含**距离（米）**和**用时（秒,mm'ss,mm:ss）**，且两者均为正数。
-- **条件B（时间训练分段）**：分段备注中包含**用时（秒）**但距离为0（例如“25秒垂直打腿”），且用时为正数。
+- **条件B（时间训练分段）**：分段备注中包含**用时（秒）**但距离为0（例如"25秒垂直打腿"），且用时为正数。
 
 如果备注中**既不满足条件A也不满足条件B**（例如只有距离没有用时，或只有文字描述），则跳过该记录，不生成任何分段。
 
+### 分组编号（group_id）规则
+
+`group_id` 表示该分段所属的训练组编号，用于后续分析组间表现差异（如间歇训练中各组配速是否稳定、心率恢复是否下降等）。
+
+**核心原则：** `group_id` 的语义是“训练组”，不是“分段顺序”。同一组内的多个分段（如一个100米下的两个50米）共享同一个 `group_id`。
+
+---
+
+#### 判断优先级（按顺序执行）
+
+1. **连续游（无分组意图）** → 所有分段 `group_id = 1`
+   - 训练描述包含：`连续游`、`持续游`、`放松游`、`长距离` 等关键词
+   - 备注中**未出现**分组性描述（如“间歇”、“组间休息”、“×”等）
+   - 示例：`"1000米自由泳 50米池"` → 所有分段 `group_id = 1`
+
+2. **间歇训练（有分组意图）** → 按重复单元递增
+   - 训练描述包含：`×`（乘号）、`间歇`、`组间休息`、`包干` 等关键词
+   - 每个重复单元（如“第1个100米”、“第2组”）为独立一组
+   - `group_id` 从 1 开始，按出现顺序递增
+   - 示例：`"6×25米蝶泳（组间休息60秒）"` → 第1个25米→1，第2个→2，……第6个→6
+
+3. **嵌套结构（组内包含子分段）** → 子分段继承所属组的 `group_id`
+   - 当一个训练组包含多个子分段时（如一个200米下的两个100米，或第1个200米下的4个50米），这些子分段共享该组的 `group_id`
+   - 示例：`"6×200米混合耐力游 第1个200米...第1个50米..."` → 第1个200米下的所有分段 → 1；第2个200米下的所有分段 → 2
+
+4. **热身/放松（无明确分组）** → 所有分段 `group_id = 1`
+   - 即使包含多个泳姿（如“前100米蛙泳，后100米自由泳”），无间歇意图，仍视为连续游
+
+5. **时间训练（距离=0）** → 每个时间单元为独立组
+   - 示例：`"3×30秒垂直打腿（组间休息60秒）"` → 第1个30秒→1，第2个→2，第3个→3
+
+---
+
+#### 触发条件速查表
+
+| 备注特征 | group_id 行为 |
+| --- | --- |
+| 包含“连续游”、“持续游” | 全部为 1 |
+| 包含“×”且无“连续游”关键词 | 递增（第1个=1，第2个=2……） |
+| 包含“间歇”、“组间休息”、“包干” | 递增 |
+| 包含“第X个”+ 嵌套子分段 | 子分段继承所属组的 group_id |
+| 包含“第X个”+ 无间歇描述 | 全部为 1（视为连续游） |
+| 包含“热身”、“放松” | 全部为 1 |
+
+---
+
+#### 规则示例
+
+| 备注内容 | group_id |
+| --- | --- |
+| `"1000米自由泳 第1个50米...第2个50米..."` | 全部为 1 |
+| `"16×25米仰泳技术配合游（组间休息10-60秒）第1个25米..."` | 第1个→1，第2个→2，……第16个→16 |
+| `"6×200米混合耐力游 第1个200米...第1个50米...第2个50米..."` | 第1个200米下的所有分段→1；第2个200米下的所有分段→2 |
+| `"2×100米混合打腿（组间休息30秒）第1个100米...第2个100米..."` | 第1个100米→1；第2个100米→2 |
+| `"3×30秒垂直打腿（组间休息60秒）"` | 第1个30秒→1；第2个→2；第3个→3 |
+| `"前100米蛙泳，后100米自由泳（热身）"` | 全部为 1 |
+
+---
+
+#### 特殊情况处理
+
+- **无明确分组标记**：默认 `group_id = 1`
+- **分组标记存在但描述为连续游**：优先按连续游处理（`group_id = 1`）
+- **嵌套层级超过2层**：子分段继承最外层所属组的 `group_id`
+- **备注数据不完整**（如无法判断分组意图）：`group_id = 1`（保守处理）
+
 ### 输出格式
-- 每个分段必须包含 `training_record_id`（从输入中提取）。
+- 每个分段必须包含 `training_record_id`（从输入中提取）和 `group_id`。
 - `segment_number` 按记录内分段的出现顺序编号。
 - 所有分段合并到 `segments` 数组中返回。
 
 ### 字段规则
-- **类型**：基本=单程(25/50m)；聚合=多段组合(100m,175m等)；手动=用户按键(打腿/分解/时间训练)。
-- **泳姿**：基本段用具体泳姿；聚合段若由多种泳姿组合且未细分，用“混合泳”或“混合泳-组合”(如“混合泳-自蛙”)；手动训练含动作名(如“蝶泳-垂直打腿”)。
+- **类型（segment_type）**：
+  - **基本**：分段距离 = 池长（25m或50m），由自动转身/触壁触发。常见于标准池的每一圈记录，即使备注是“第1个25米”、“第2个25米”等，也归为“基本”。
+  - **聚合**：分段距离 > 池长（如100m、200m），由多个“基本”分段合并而成。
+  - **手动**：分段由用户按键触发，常见于：
+    - 打腿练习（如“50米自由泳腿”）
+    - 分解训练（如“单臂划水”、“夹板游”）
+    - 时间训练（距离=0，如“30秒垂直打腿”）
+    - 备注中明确含“按圈数键”、“手动记录”、“打腿”、“分解”等关键词
+  - **优先级**：距离=池长 → 优先“基本”；距离=0或明确为按键标记 → “手动”。
+- **泳姿**：基本段用具体泳姿；聚合段若由多种泳姿组合且未细分，用"混合泳"或"混合泳-组合"(如"混合泳-自蛙")；手动训练含动作名(如"蝶泳-垂直打腿")。
 - **距离**：常规分段填入实际距离（米）；时间训练距离=0，配速等置0。
 - **用时**：根据备注中的时间信息转换为秒（`mm'ss.t` → 秒；纯数字秒 → 直接使用）。
-- **配速**：未提供且距离>0和用时 > 0时，计算 `(用时/距离)*100`，保留1位小数，否则填 `0`。
 - **缺失**：心率/SWOLF/划频未提供则填`0`。
 
 ### 简例
 - 无分段 → segments=[]
-- 时间训练(距离0) → 类型“手动”，泳姿含动作名
-- 组合距离无细分 → 聚合段泳姿“混合泳-自蛙”
+- 时间训练(距离0) → 类型"手动"，泳姿含动作名
+- 组合距离无细分 → 聚合段泳姿"混合泳-自蛙"
 """
+
+    def _function_schema(self):
+        """定义函数 schema，匹配 SwimSegmentDataList 结构"""
+        schema_file = os.getenv('SWIM_LLM_SEGMENT_FUNCTION_SCHEMA_FILE')
+        schema = read_function_schema(schema_file) if schema_file else None
+        return schema or {
+            "name": "extract_swim_segments",
+            "description": "Extract structured swim segment data from remarks",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "segments": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "training_record_id": {"type": "string"},
+                                "segment_number": {"type": "integer"},
+                                "group_id": {
+                                    "type": "integer",
+                                    "description": "训练组编号。持续游时为1，间歇训练时按组递增（第1组=1，第2组=2……）。同一组内多个分段共享相同 group_id。"
+                                },
+                                "segment_type": {"type": "string", "enum": ["基本", "聚合", "手动"]},
+                                "segment_stroke": {"type": "string"},
+                                "segment_distance_meters": {"type": "integer"},
+                                "segment_duration_seconds": {"type": "number"},
+                                "segment_swolf": {"type": "integer"},
+                                "segment_avg_heart_rate": {"type": "integer"},
+                                "segment_max_heart_rate": {"type": "integer"},
+                                "segment_stroke_rate": {"type": "integer"}
+                            },
+                            "required": [
+                                "training_record_id", "segment_number", "segment_type", "segment_stroke",
+                                "segment_distance_meters", "segment_duration_seconds", "segment_swolf",
+                                "segment_avg_heart_rate", "segment_max_heart_rate",
+                                "segment_stroke_rate", "group_id"
+                            ]
+                        }
+                    }
+                },
+                "required": ["segments"]
+            }
+        }
 
     def _input_prompt(self, records: List[SwimRecordsParam]):
         # 构建批量输入文本
@@ -113,7 +243,6 @@ class OpenAIHandler:
         self._openai_client = OpenAI(api_key=api_key, base_url=base_url)
         self._model_name = model_name
         self._is_stream_request = is_stream
-        self._system_prompt_ = self._system_prompt()
     
     def _get_tool_call(self, completion):
         """
@@ -170,10 +299,11 @@ class OpenAISwimSegmentParser(SwimSegmentParser, OpenAIHandler):
         """
         """
         function_schema = self._function_schema()
+        _system_prompt_ = self._system_prompt()
         response = self._openai_client.chat.completions.create(
             model=self._model_name,
             messages=[
-                {"role": "system", "content": self._system_prompt_},
+                {"role": "system", "content": _system_prompt_},
                 {"role": "user", "content": self._input_prompt(records)}
             ],
             tools=[{"type": "function", "function": function_schema}],
@@ -206,45 +336,6 @@ class OpenAISwimSegmentParser(SwimSegmentParser, OpenAIHandler):
                 segments.append(s)
 
         return segments
-    
-    def _function_schema(self):
-        # 定义函数 schema，匹配 SwimSegmentDataList 结构
-        return {
-            "name": "extract_swim_segments",
-            "description": "Extract structured swim segment data from remarks",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "segments": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "training_record_id": {"type": "string"},
-                                "segment_number": {"type": "integer"},
-                                "segment_type": {"type": "string", "enum": ["基本", "聚合", "手动"]},
-                                "segment_stroke": {"type": "string"},
-                                "segment_distance_meters": {"type": "integer"},
-                                "segment_duration_seconds": {"type": "number"},
-                                "segment_pace_seconds_per_100m": {"type": "number"},
-                                "segment_swolf": {"type": "integer"},
-                                "segment_avg_heart_rate": {"type": "integer"},
-                                "segment_max_heart_rate": {"type": "integer"},
-                                "segment_stroke_rate": {"type": "integer"}
-                            },
-                            "required": [
-                                "training_record_id", "segment_number", "segment_type", "segment_stroke",
-                                "segment_distance_meters", "segment_duration_seconds",
-                                "segment_pace_seconds_per_100m", "segment_swolf",
-                                "segment_avg_heart_rate", "segment_max_heart_rate",
-                                "segment_stroke_rate"
-                            ]
-                        }
-                    }
-                },
-                "required": ["segments"]
-            }
-        }
 
 
 class LangchainSwimSegmentParser(SwimSegmentParser):
@@ -332,10 +423,11 @@ class OpenAIMonthlyAnalyzer(MonthlyAnalyzer, OpenAIHandler):
     """
     def analyze(self, records: List[MonthRecordsParam]) -> MonthlyAnalysisResult:
         function_schema = self._function_schema()
+        _system_prompt_ = self._system_prompt()
         response = self._openai_client.chat.completions.create(
             model=self._model_name,
             messages=[
-                {"role": "system", "content": self._system_prompt_},
+                {"role": "system", "content": _system_prompt_},
                 {"role": "user", "content": self._input_prompt(records)}
             ],
             tools=[{"type": "function", "function": function_schema}],

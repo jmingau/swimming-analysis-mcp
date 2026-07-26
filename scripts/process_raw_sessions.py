@@ -2,20 +2,27 @@
 scripts/process_raw_sessions.py
 
 Process raw sessions from raw_data into processed_data model.
+定时模式：
+  - 不依赖缓存，实时查询「待处理」（或 force 下「待处理 + 已完成」）的上传数据
+  - 处理完成后写入 process_raw_sessions.json 共享缓存，供下游任务（周报/月报/PB）使用
+手动模式：
+  - 指定 --start / --end 日期范围
 """
+from dotenv import load_dotenv
+
+load_dotenv()
 
 from swim_mcp.services.elt_service import ELTService
+from swim_mcp.utils.elt import to_datetime
 from swim_mcp.utils.logger import setup_logger
 from swim_mcp.db import get_db_manager
 from swim_mcp.utils.cache import JsonFileCache
-from dotenv import load_dotenv
 from datetime import datetime
 from pathlib import Path
 from enums import Environment
-import pandas as pd
 import click, os
 
-load_dotenv()
+
 logger = setup_logger(__name__)
 
 
@@ -44,32 +51,16 @@ logger = setup_logger(__name__)
 )
 @click.option("--batch-size", type=int, default=1000,
               help="Number of rows per Calculate batch, default 1000.")
-def main(start, end, env, cron, tables, batch_size):
+@click.option("-f", "--force", is_flag=True,
+              help="强制模式：对「待处理」和「已完成」的上传记录都执行 ELT")
+def main(start, end, env, cron, tables, batch_size, force):
     """Process raw sessions from raw_data into processed_data model."""
     _params = []
     if cron:
-        logger.info("Running in cron mode")
-        cache_path = Path(os.getenv("TEMP_DIR"))
-        cache = JsonFileCache(cache_path / "process_raw_sessions.json")
-        start_date = cache.get("next_processing_date")
-        if start_date is None and start is None and end is None:
-            raise click.UsageError("首次定时处理数据，请首先使用手动模式，并指定开始/结束日期参数")
-        is_first_cron_run = start_date is None
-        if start_date:
-            # 如果非首次定时处理，即直接使用原开始时间
-            start = pd.to_datetime(start_date).date()
-            end = end or datetime.now().date()
-            if start > end:
-                raise click.UsageError(f"输入的结束日期小于定时任务的下次处理开始日期！{start} > {end}")
-            _params.append(start_date)
-            _params.append(end.strftime("%Y-%m-%d"))
-        else:
-            # 首次定时处理，需要检查日期参数
-            if start and end and start > end:
-                raise click.UsageError(f"开始日期不能大于结束日期！{start} > {end}")
-            end_date =  end or datetime.now().date()
-            _params.append(start.strftime("%Y-%m-%d") if start else None)
-            _params.append(end_date.strftime("%Y-%m-%d"))
+        logger.info("Running in cron mode — 实时查询待处理/已完成上传数据，无缓存依赖")
+        if start or end:
+            raise click.UsageError("定时模式不需要指定 --start / --end，自动处理所有受审会话")
+        _params=[None, None]
     else:
         logger.info("Running in manual mode")
         if start is None and end is None:
@@ -99,24 +90,31 @@ def main(start, end, env, cron, tables, batch_size):
     )
     _params.append(batch_size)
     _params.append(tables)
+    _params.append(force)
     result = elt_service.process_raw_sessions(*_params)
     if result.success:
         logger.info("Processing completed successfully.")
         logger.info(result.message)
-        if cron:
-            last_record_date = result.last_processed_record_date
-            if last_record_date: 
-                cache.set("last_processed_date", start_date) # 上次处理开始日期(=上次的next_processing_date)
-                cache.set("latest_swim_record_date", last_record_date)  # 最新泳记录日期
-                cache.set("next_processing_date",
-                          (pd.to_datetime(last_record_date) + pd.Timedelta(days=1)).strftime("%Y-%m-%d"))  # 下次处理开始日期
+        if cron and result.last_processed_record_date:
+            # 仅当返回记录日期晚于缓存的最新日期时才更新（防止回退）
+            cache_path = Path(os.getenv("TEMP_DIR"))
+            shared_cache = JsonFileCache(cache_path / "process_raw_sessions.json")
+            existing_latest = shared_cache.get("latest_swim_record_date")
+            should_update = (
+                not existing_latest
+                or to_datetime(result.last_processed_record_date)
+                > to_datetime(existing_latest)
+            )
+            if should_update:
+                shared_cache.set("latest_swim_record_date", result.last_processed_record_date)
+                shared_cache.set("processed_datetime", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+                shared_cache.set("source", "manual")
+                shared_cache.flush()
+                logger.info("Updated shared cache: latest_swim_record_date=%s",
+                            result.last_processed_record_date)
             else:
-                if is_first_cron_run:
-                    cache.set("last_processed_date", start_date) # 上次处理开始日期(=上次的next_processing_date)
-                    cache.set("latest_swim_record_date", last_record_date)  # 最新泳记录日期
-                    cache.set("next_processing_date", (end_date + pd.Timedelta(days=1)).strftime("%Y-%m-%d"))  # 下次处理开始日期
-            cache.set("processed_datetime", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))  #处理时间
-            cache.flush()
+                logger.info("Skipped cache update: %s <= %s",
+                            result.last_processed_record_date, existing_latest)
     else:
         logger.error(result.message)
 

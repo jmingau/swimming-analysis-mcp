@@ -31,7 +31,8 @@ from ..db.models.processed_data import (
 from ..db.enums import (
     ConfirmStatusEnum,
     RawSegmentWindowTypeEnum,
-    ParseStatusEnum,
+    ParseStatusEnum, RawManualDataStatusEnum,
+    RawDataSourceEnum,
 )
 from ..db.utils import get_upsert_stmt
 from ..utils.elt import (
@@ -85,60 +86,224 @@ class BaseELTService:
         }
 
     # ------------------------------------------------------------------
+    # Fact 表合并写入（复用 PK，非 delete-all-then-insert）
+    # ------------------------------------------------------------------
+
+    def _merge_fact_segments(
+        self, session, record_ids: list[str], new_segments: list[dict]
+    ) -> None:
+        """按 training_record_id 分组后，采用 _split_segments_with_existing 的
+        位置对齐策略合并 Segment：查询已有行，新旧按 start_time 排序后，前 N
+        行复用已有 PK 做 update，多余新行 insert，多余旧行 delete。
+        """
+        if not new_segments:
+            return
+
+        existing_rows = session.scalars(
+            select(FactSwimSegment).where(
+                FactSwimSegment.training_record_id.in_(record_ids)
+            ).order_by(FactSwimSegment.training_record_id.asc(),
+                       FactSwimSegment.segment_start_time.asc())
+        ).all()
+
+        old_by_rid: dict[str, list[dict]] = {}
+        for e in existing_rows:
+            old_by_rid.setdefault(e.training_record_id, []).append(
+                e.to_dict(time_format=None)
+            )
+
+        new_sorted = sorted(new_segments,
+                            key=lambda s: (s["training_record_id"],
+                                           s.get("segment_start_time")
+                                           or s.get("segment_number", 0)))
+        new_by_rid: dict[str, list[dict]] = {}
+        for s in new_sorted:
+            new_by_rid.setdefault(s["training_record_id"], []).append(s)
+
+        insert_list: list[dict] = []
+        update_list: list[dict] = []
+        del_ids: list[int] = []
+
+        for rid in record_ids:
+            new_rows = new_by_rid.get(rid, [])
+            old_rows = old_by_rid.get(rid, [])
+
+            if not new_rows:
+                del_ids.extend(r["segment_id"] for r in old_rows)
+                continue
+            if not old_rows:
+                insert_list.extend(new_rows)
+                continue
+
+            n_new = len(new_rows)
+            n_old = len(old_rows)
+            diff = n_new - n_old
+
+            if diff > 0:
+                for i in range(n_old):
+                    new_rows[i]["segment_id"] = old_rows[i]["segment_id"]
+                update_list.extend(new_rows[:n_old])
+                insert_list.extend(new_rows[n_old:])
+            elif diff < 0:
+                for i in range(n_new):
+                    new_rows[i]["segment_id"] = old_rows[i]["segment_id"]
+                update_list.extend(new_rows)
+                del_ids.extend(r["segment_id"] for r in old_rows[n_new:])
+            else:
+                for i in range(n_new):
+                    new_rows[i]["segment_id"] = old_rows[i]["segment_id"]
+                update_list.extend(new_rows)
+
+        if del_ids:
+            session.execute(
+                delete(FactSwimSegment).where(
+                    FactSwimSegment.segment_id.in_(del_ids)
+                )
+            )
+        if update_list:
+            session.execute(
+                get_upsert_stmt(session, update_list, FactSwimSegment,
+                                ["segment_id"], "do_update")
+            )
+        if insert_list:
+            clean = [{k: v for k, v in r.items() if k != "segment_id"}
+                     for r in insert_list]
+            session.execute(insert(FactSwimSegment).values(clean))
+
+    def _merge_fact_hr_zones(
+        self, session, record_ids: list[str], new_zones: list[dict]
+    ) -> None:
+        """按 (training_record_id, heart_rate_zone_type) 匹配合并 HR zone 数据。"""
+        if not new_zones:
+            return
+
+        existing_rows = session.scalars(
+            select(FactHeartRateZone).where(
+                FactHeartRateZone.training_record_id.in_(record_ids)
+            )
+        ).all()
+
+        old_map: dict[tuple, dict] = {}
+        for e in existing_rows:
+            key = (e.training_record_id, e.heart_rate_zone_type)
+            old_map[key] = e.to_dict(time_format=None)
+
+        new_map: dict[tuple, dict] = {}
+        for z in new_zones:
+            key = (z["training_record_id"], z["heart_rate_zone_type"])
+            new_map[key] = z
+
+        all_keys = set(old_map.keys()) | set(new_map.keys())
+        update_list: list[dict] = []
+        insert_list: list[dict] = []
+        del_ids: list[int] = []
+
+        for key in all_keys:
+            if key in new_map and key in old_map:
+                row = new_map[key]
+                row["zone_record_id"] = old_map[key]["zone_record_id"]
+                update_list.append(row)
+            elif key in new_map:
+                insert_list.append(new_map[key])
+            elif key in old_map:
+                del_ids.append(old_map[key]["zone_record_id"])
+
+        if del_ids:
+            session.execute(
+                delete(FactHeartRateZone).where(
+                    FactHeartRateZone.zone_record_id.in_(del_ids)
+                )
+            )
+        if update_list:
+            session.execute(
+                get_upsert_stmt(session, update_list, FactHeartRateZone,
+                                ["zone_record_id"], "do_update")
+            )
+        if insert_list:
+            clean = [{k: v for k, v in r.items() if k != "zone_record_id"}
+                     for r in insert_list]
+            session.execute(insert(FactHeartRateZone).values(clean))
+
+    # ------------------------------------------------------------------
     # Shared insert
     # ------------------------------------------------------------------
 
-    def insert_processed_sessions(self, processed_rows: dict[str, list]) -> ETLResult:
+    def insert_processed_sessions(self, processed_rows: dict[str, list],
+                                  force: bool = False,
+                                  training_only: bool = False) -> ETLResult:
         """
-        将转换后的维度数据写入 processed_data 事实表（幂等 upsert）。
+        将转换后的维度数据写入 processed_data 事实表。
+
+        - 主表 fact_swim_training：保护来自 auto_parse 的记录（除非 force+training_only）
+        - 子表 fact_swim_segment / fact_heart_rate_zone：merge-by-PK 策略
 
         Args:
-            processed_rows:
-                {
-                    "swim_training": [...],
-                    "swim_segment": [...],
-                    "swim_heart_rate_zone": [...]
-                }
-
-        Return:
-            ETLResult
+            processed_rows: {"swim_training": [...], ...}
+            force: 强制模式（允许覆盖 auto_parse 记录，仅当 training_only=True 时生效）
+            training_only: 仅处理游泳训练数据，无子表
         """
         from operator import itemgetter
 
         result = ETLResult()
-        chunk_size = 1000
         swim_training_data = processed_rows.get('swim_training')
         if not swim_training_data:
             result.success = True
             result.message = "没有数据需要处理"
             return result
+
         with self._db_manager.write_session() as session:
             record_ids = list(map(itemgetter("training_record_id"), swim_training_data))
-            insert_training = get_upsert_stmt(session, 
-                                              swim_training_data,
-                                              FactSwimTraining, 
-                                              ["training_record_id"],
-                                              "do_update")
+
+            # ── AUTO 保护：查询已有记录，排除 source_from=auto_parse 的行 ──
+            existing = {}
+            if not (force and training_only):
+                _existing_rows = session.scalars(
+                    select(FactSwimTraining).where(
+                        FactSwimTraining.training_record_id.in_(record_ids)
+                    )
+                ).all()
+                existing = {r.training_record_id: r for r in _existing_rows}
+
+                # 分离出自 AUTO 的记录——除非 force && training_only
+                auto_ids = {
+                    rid for rid, r in existing.items()
+                    if r.source_from == RawDataSourceEnum.AUTO.value
+                }
+                if auto_ids:
+                    logger.info(
+                        "Skipping %d auto_parse training record(s): not overwritten",
+                        len(auto_ids),
+                    )
+                    swim_training_data = [
+                        d for d in swim_training_data
+                        if d["training_record_id"] not in auto_ids
+                    ]
+                    record_ids = [d["training_record_id"] for d in swim_training_data]
+
+            if not swim_training_data:
+                result.success = True
+                result.message = "所有记录来自自动解析，已跳过"
+                return result
+
+            # ── 主表 upsert ──
+            insert_training = get_upsert_stmt(session, swim_training_data,
+                                              FactSwimTraining,
+                                              ["training_record_id"], "do_update")
             _res = session.execute(insert_training)
-            if _res.rowcount > 0:
-                for table in ["swim_segment", "swim_heart_rate_zone"]:
-                    table_data = processed_rows.get(table)
-                    if not table_data:
-                        continue
-                    expected_count = len(table_data)
-                    model = self._fact_tables[table]
-                    _del_column = getattr(model, "training_record_id")
-                    delete_stmt = delete(model).where(_del_column.in_(record_ids))
-                    session.execute(delete_stmt)
-                    
-                    for i in range(0, expected_count, chunk_size):
-                        chunk = table_data[i:i+chunk_size]
-                        insert_stmt = get_upsert_stmt(session, chunk, model)
-                        session.execute(insert_stmt)
-                        if i > 0 and i % (chunk_size * 10) == 0:
-                            session.flush()
-            result.processed += _res.rowcount
-            result.skipped = len(swim_training_data) - result.processed                 
+            result.processed = _res.rowcount
+            result.skipped = len(swim_training_data) - result.processed
+
+            if _res.rowcount <= 0 or training_only:
+                return result
+
+            # ── 子表：merge-by-PK ──
+            seg_data = processed_rows.get('swim_segment')
+            if seg_data:
+                self._merge_fact_segments(session, record_ids, seg_data)
+
+            hr_data = processed_rows.get('swim_heart_rate_zone')
+            if hr_data:
+                self._merge_fact_hr_zones(session, record_ids, hr_data)
 
         return result
 
@@ -178,45 +343,108 @@ class ELTService(BaseELTService):
 
     def upload_raw_sessions(self, raw_rows: list[dict], chunk_size: int=1000) -> ETLResult:
         """
-        上传游泳记录到原始数据表
+        上传游泳记录到原始数据表（含数据校验）。
 
         Args:
-            raw_rows: 包含原始游泳记录的列表，游泳记录格式如下：
-                {
-                    "record_date": "2023-07-01 17:00:00",
-                    "swimming_style": "自由泳",
-                    "medley_style": "",
-                    "training_type": "综合训练",
-                    "training_plan": "综合训练计划",
-                    "duration": "01'50",
-                    "distance": 100,
-                    "average_pace": "1'50",
-                    "stroke_rate": 100,
-                    "stroke_distance": 10,
-                    "stroke_count": 100,
-                    "calorie_burnt": 50,
-                    "average_heart_rate": 100,
-                    "max_heart_rate": 130,
-                    "min_heart_rate": 80,
-                    "pool_length": "50m",
-                    "swolf": 100,
-                    "heart_rate_zone_distribution": "...",
-                    "moving_time": "01'50",
-                    "rest_time": "",
-                    "tss": 100,
-                    "epoc": 100,
-                    "pte": 0.5,
-                    "temperature": 30,
-                    "personal_feeling": "good",
-                    "remark": ""
-                }
-            chunk_size: Number of rows to insert in each chunk
+            raw_rows: 原始游泳记录列表
+            chunk_size: 每批插入的行数
         """
+        import re as _re
+
+        # ── 校验规则 ──
+        _MODEL_COLUMNS = {
+            # required
+            "record_date":     ("datetime", True),
+            "swimming_style":  ("str",      True),
+            "duration":        ("str",      True),
+            # optional
+            "medley_style":                   ("str",   False),
+            "training_type":                  ("str",   False),
+            "training_plan":                  ("str",   False),
+            "distance":                       ("int",   False),
+            "average_pace":                   ("str",   False),
+            "stroke_rate":                    ("int",   False),
+            "stroke_distance":                ("int",   False),
+            "stroke_count":                   ("int",   False),
+            "calorie_burnt":                  ("int",   False),
+            "average_heart_rate":             ("int",   False),
+            "max_heart_rate":                 ("int",   False),
+            "min_heart_rate":                 ("int",   False),
+            "pool_length":                    ("str",   False),
+            "swolf":                          ("int",   False),
+            "heart_rate_zone_distribution":   ("str",   False),
+            "moving_time":                    ("str",   False),
+            "rest_time":                      ("str",   False),
+            "tss":                            ("int",   False),
+            "epoc":                           ("int",   False),
+            "pte":                            ("float", False),
+            "temperature":                    ("int",   False),
+            "personal_feeling":               ("str",   False),
+            "remark":                         ("str",   False),
+            "anomaly_flags":                  ("json_list", False),
+        }
+        _DURATION_RE = _re.compile(
+            r"(\d+)[:'‘’](\d{2,}(?:\.\d+)?)|(\d+):(\d+):(\d{2,}(?:\.\d+)?)|(\d+(?:\.\d+)?)"
+        )
+
+        def _validate(row: dict):
+            """校验单行，返回 (cleaned: dict | None, error: str)"""
+            import json as _json
+
+            cleaned = {}
+            for col, (dtype, required) in _MODEL_COLUMNS.items():
+                val = row.get(col)
+                if val is None or (isinstance(val, str) and val.strip() == ""):
+                    val = None
+                if required and val is None:
+                    return None, f"缺少必填字段: {col}"
+                if val is not None:
+                    try:
+                        if dtype == "datetime":
+                            val = to_datetime(val)
+                        elif dtype == "int":
+                            val = int(val)
+                        elif dtype == "float":
+                            val = float(val)
+                        elif dtype == "str":
+                            val = str(val)
+                        elif dtype == "json_list":
+                            if isinstance(val, str):
+                                val = _json.loads(val)
+                            if not isinstance(val, list):
+                                return None, f"字段 {col} 需为 JSON 列表（字符串或数组）: {val}"
+                        # 校验 duration 格式
+                        if col == "duration" and not _DURATION_RE.fullmatch(str(val)):
+                            return None, f"duration 格式无效: {val}"
+                    except (ValueError, TypeError):
+                        return None, f"字段 {col} 类型错误: {val}"
+                cleaned[col] = val
+            return cleaned, ""
+
+        # ── 校验 ──
+        valid_rows = []
+        errors = []
+        for row in raw_rows:
+            cleaned, err = _validate(row)
+            if err:
+                record_date = row.get("record_date", "unknown")
+                errors.append(f"[{record_date}] {err}")
+            else:
+                valid_rows.append(cleaned)
+
         result = ETLResult()
-        expected_count = len(raw_rows)
+        if errors:
+            logger.warning("Skipped %d invalid row(s): %s", len(errors), "; ".join(errors[:5]))
+
+        if not valid_rows:
+            result.success = False
+            result.message = f"全部 {len(errors)} 行校验失败，已跳过"
+            return result
+
+        expected_count = len(valid_rows)
         with self._db_manager.write_session() as session:
             for i in range(0, expected_count, chunk_size):
-                chunk = raw_rows[i:i+chunk_size]
+                chunk = valid_rows[i:i+chunk_size]
                 insert_stmt = get_upsert_stmt(session, chunk,
                                             RawPersonalSwimmingData, 
                                             ["record_date"],
@@ -225,14 +453,18 @@ class ELTService(BaseELTService):
                 result.processed += cursor_result.rowcount
                 if i > 0 and i % (chunk_size * 10) == 0:
                     session.flush()
-        result.skipped = expected_count - result.processed
-        result.message = f"Successful to upload raw sessions: {result.processed} rows, skipped {result.skipped} rows."
+        result.skipped = expected_count - result.processed + len(errors)
+        msg = f"Uploaded {result.processed} rows, skipped {result.skipped} rows."
+        if errors:
+            msg += f" 校验失败 {len(errors)} 行."
+        result.message = msg
         result.success = True
         
         return result
     
     def load_raw_sessions(self, start_date: str, end_date: str,
-                           batch_size=0) -> Generator[list[dict],None, None]:
+                           batch_size=0, 
+                           force: bool = False) -> Generator[list[dict],None, None]:
         """
         Load raw sessions from raw_data.personal_swimming_data
 
@@ -240,6 +472,7 @@ class ELTService(BaseELTService):
             start_date: Start date of the range to load
             end_date: End date of the range to load
             batch_size: Number of rows to load in each batch
+            force: 强制模式，同时包含「待处理」和「已完成」的上传记录（默认仅「待处理」）
 
         Yields:
             A list of raw sessions
@@ -251,8 +484,12 @@ class ELTService(BaseELTService):
         if end_date:
             end_dt = to_datetime(end_date).strftime("%Y-%m-%d 23:59:59")
             conditions.append(RawPersonalSwimmingData.record_date <= end_dt)
-        if not conditions:
-            raise ValueError("Invalid date range")
+
+        if force:
+            conditions.append(RawPersonalSwimmingData.process_status.in_(
+                [RawManualDataStatusEnum.PENDING, RawManualDataStatusEnum.FINISHED]))
+        else:
+            conditions.append(RawPersonalSwimmingData.process_status == RawManualDataStatusEnum.PENDING)
 
         with self._db_manager.read_session() as session:
             stmt = select(RawPersonalSwimmingData).where(
@@ -290,8 +527,8 @@ class ELTService(BaseELTService):
             "stroke_distance": 'stroke_distance', "calories_burned": 'calorie_burnt',
             "water_temperature": 'temperature', "moving_time_seconds": 'moving_time',
             "rest_time_seconds": 'rest_time', "tss_seconds": 'tss',
-            "epoc": 'epoc', "pte": 'pte',
-            "pool_length": 'pool_length', "personal_feeling": 'personal_feeling'
+            "epoc": 'epoc', "pte": 'pte', "pool_length": 'pool_length', 
+            "personal_feeling": 'personal_feeling', 'anomaly_flags': 'anomaly_flags'
         }
         swim_segment_map = {
             "training_record_id": 'record_date', "segment": 'remark',
@@ -339,19 +576,24 @@ class ELTService(BaseELTService):
                    
 
     def process_raw_sessions(self, start_date: str, end_date: str,
-                             batch_size=0, choices: list=[]) -> ETLResult:
+                             batch_size=0, choices: list=[],
+                             force: bool = False) -> ETLResult:
         """
         Process raw sessions into the processed_data dimensional model.
+
+        Args:
+            force: 强制模式，当 choices 仅含 swim_training 时可覆盖 auto_parse 记录
         """
         result = ETLResult()
+        training_only = (len(choices) == 1 and "swim_training" in choices)
         try:
-        # load raw sessions
             result.message = "No data to process"
-            for raw_rows in self.load_raw_sessions(start_date, end_date, batch_size):
-                # transform raw sessions
+            for raw_rows in self.load_raw_sessions(start_date, end_date, batch_size, force):
                 processed_rows = self.transform_raw_sessions(raw_rows, choices)
-                # insert processed sessions
-                _r = self.insert_processed_sessions(processed_rows)
+                _r = self.insert_processed_sessions(
+                    processed_rows, force=force, training_only=training_only)
+                if _r.processed > 0:
+                    self._update_completion_status(raw_rows)
                 result.processed += _r.processed
                 result.skipped += _r.skipped
                 last_record_date = raw_rows[-1]["record_date"]
@@ -368,6 +610,25 @@ class ELTService(BaseELTService):
             result.message = f"process_raw_sessions failed [{eid}]"
 
         return result
+
+    def _update_completion_status(self, items: list[dict]) -> None:
+        """
+        ELT 完成后更新状态：
+            - raw_personal_swimming_data.process_status → 已完成
+        """
+        session_ids = [item["id"] for item in items]
+
+        if not session_ids:
+            return
+
+        with self._db_manager.write_session() as session:
+            # 会话确认状态 → 已完成
+            session.execute(
+                update(RawPersonalSwimmingData)
+                .where(RawPersonalSwimmingData.id.in_(session_ids))
+                .values(process_status=RawManualDataStatusEnum.FINISHED,
+                        updated_at=datetime.now())
+            )
 
 
 # ---------------------------------------------------------------------------
@@ -522,157 +783,11 @@ class AutoELTService(BaseELTService):
                 )
 
     # ------------------------------------------------------------------
-    # Fact 表合并写入（复用 PK，非 delete-all-then-insert）
+    # Fact 表写入（委托基类 merge-by-PK）
     # ------------------------------------------------------------------
 
-    def _merge_fact_segments(
-        self, session, record_ids: list[str], new_segments: list[dict]
-    ) -> None:
-        """按 training_record_id 分组后，采用 _split_segments_with_existing 的
-        位置对齐策略合并 Segment：查询已有行，新旧按 start_time 排序后，前 N
-        行复用已有 PK 做 update，多余新行 insert，多余旧行 delete。
-        """
-        if not new_segments:
-            return
-
-        # ── 查询已有 Segment ──
-        existing_rows = session.scalars(
-            select(FactSwimSegment).where(
-                FactSwimSegment.training_record_id.in_(record_ids)
-            ).order_by(FactSwimSegment.training_record_id.asc(),
-                       FactSwimSegment.segment_start_time.asc())
-        ).all()
-
-        old_by_rid: dict[str, list[dict]] = {}
-        for e in existing_rows:
-            old_by_rid.setdefault(e.training_record_id, []).append(
-                e.to_dict(time_format=None)
-            )
-
-        # ── 新数据分组并排序 ──
-        new_sorted = sorted(new_segments,
-                            key=lambda s: (s["training_record_id"],
-                                           s.get("segment_start_time", "")))
-        new_by_rid: dict[str, list[dict]] = {}
-        for s in new_sorted:
-            new_by_rid.setdefault(s["training_record_id"], []).append(s)
-
-        insert_list: list[dict] = []
-        update_list: list[dict] = []
-        del_ids: list[int] = []
-
-        for rid in record_ids:
-            new_rows = new_by_rid.get(rid, [])
-            old_rows = old_by_rid.get(rid, [])
-
-            if not new_rows:
-                del_ids.extend(r["segment_id"] for r in old_rows)
-                continue
-            if not old_rows:
-                insert_list.extend(new_rows)
-                continue
-
-            n_new = len(new_rows)
-            n_old = len(old_rows)
-            diff = n_new - n_old
-
-            if diff > 0:
-                # 新增行更多：前 n_old 行复用旧 PK → update，余下 → insert
-                for i in range(n_old):
-                    new_rows[i]["segment_id"] = old_rows[i]["segment_id"]
-                update_list.extend(new_rows[:n_old])
-                insert_list.extend(new_rows[n_old:])
-            elif diff < 0:
-                # 旧行更多：全部新行复用旧 PK → update，多余旧行 → delete
-                for i in range(n_new):
-                    new_rows[i]["segment_id"] = old_rows[i]["segment_id"]
-                update_list.extend(new_rows)
-                del_ids.extend(r["segment_id"] for r in old_rows[n_new:])
-            else:
-                # 等长：逐行复用 PK → update
-                for i in range(n_new):
-                    new_rows[i]["segment_id"] = old_rows[i]["segment_id"]
-                update_list.extend(new_rows)
-
-        # ── 执行 ──
-        if del_ids:
-            session.execute(
-                delete(FactSwimSegment).where(
-                    FactSwimSegment.segment_id.in_(del_ids)
-                )
-            )
-        if update_list:
-            session.execute(
-                get_upsert_stmt(session, update_list, FactSwimSegment,
-                                ["segment_id"], "do_update")
-            )
-        if insert_list:
-            clean = [{k: v for k, v in r.items() if k != "segment_id"}
-                     for r in insert_list]
-            session.execute(insert(FactSwimSegment).values(clean))
-
-    def _merge_fact_hr_zones(
-        self, session, record_ids: list[str], new_zones: list[dict]
-    ) -> None:
-        """按 (training_record_id, heart_rate_zone_type) 匹配合并 HR zone 数据。
-
-        匹配到的行复用已有 zone_record_id 做 update；新出现的 insert；
-        旧数据中已不存在的新数据 → delete。
-        """
-        if not new_zones:
-            return
-
-        # ── 查询已有 Zone ──
-        existing_rows = session.scalars(
-            select(FactHeartRateZone).where(
-                FactHeartRateZone.training_record_id.in_(record_ids)
-            )
-        ).all()
-
-        old_map: dict[tuple, dict] = {}
-        for e in existing_rows:
-            key = (e.training_record_id, e.heart_rate_zone_type)
-            old_map[key] = e.to_dict(time_format=None)
-
-        new_map: dict[tuple, dict] = {}
-        for z in new_zones:
-            key = (z["training_record_id"], z["heart_rate_zone_type"])
-            new_map[key] = z
-
-        all_keys = set(old_map.keys()) | set(new_map.keys())
-        update_list: list[dict] = []
-        insert_list: list[dict] = []
-        del_ids: list[int] = []
-
-        for key in all_keys:
-            if key in new_map and key in old_map:
-                row = new_map[key]
-                row["zone_record_id"] = old_map[key]["zone_record_id"]
-                update_list.append(row)
-            elif key in new_map:
-                insert_list.append(new_map[key])
-            elif key in old_map:
-                del_ids.append(old_map[key]["zone_record_id"])
-
-        # ── 执行 ──
-        if del_ids:
-            session.execute(
-                delete(FactHeartRateZone).where(
-                    FactHeartRateZone.zone_record_id.in_(del_ids)
-                )
-            )
-        if update_list:
-            session.execute(
-                get_upsert_stmt(session, update_list, FactHeartRateZone,
-                                ["zone_record_id"], "do_update")
-            )
-        if insert_list:
-            clean = [{k: v for k, v in r.items() if k != "zone_record_id"}
-                     for r in insert_list]
-            session.execute(insert(FactHeartRateZone).values(clean))
-
     def _insert_auto_fact_data(self, processed_rows: dict[str, list]) -> ETLResult:
-        """写入自动解析流事实数据，子表使用 merge-by-PK 策略。"""
+        """写入自动解析流事实数据。"""
         from operator import itemgetter
 
         result = ETLResult()
@@ -683,7 +798,6 @@ class AutoELTService(BaseELTService):
             return result
 
         with self._db_manager.write_session() as session:
-            # 1. 主表：upsert by training_record_id（与旧流一致）
             record_ids = list(map(itemgetter("training_record_id"), swim_training_data))
             insert_training = get_upsert_stmt(session, swim_training_data,
                                               FactSwimTraining,
@@ -695,12 +809,10 @@ class AutoELTService(BaseELTService):
             if _res.rowcount <= 0:
                 return result
 
-            # 2. Segments：merge-by-position（复用已有 PK / insert 新增 / delete 多余旧行）
             seg_data = processed_rows.get('swim_segment')
             if seg_data:
                 self._merge_fact_segments(session, record_ids, seg_data)
 
-            # 3. Heart Rate Zones：merge-by-zone_type
             hr_data = processed_rows.get('swim_heart_rate_zone')
             if hr_data:
                 self._merge_fact_hr_zones(session, record_ids, hr_data)

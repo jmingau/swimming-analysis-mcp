@@ -10,18 +10,19 @@ raw_data_heart_rate_zone) into the processed_data dimensional model.
 手动模式：
   - 指定 --start / --end 日期范围
 """
+from dotenv import load_dotenv
+
+load_dotenv()
 
 from swim_mcp.services.elt_service import AutoELTService
 from swim_mcp.utils.logger import setup_logger
 from swim_mcp.db import get_db_manager
 from swim_mcp.utils.cache import JsonFileCache
-from dotenv import load_dotenv
 from datetime import datetime
 from pathlib import Path
 from enums import Environment
 import click, os
 
-load_dotenv()
 logger = setup_logger(__name__)
 
 
