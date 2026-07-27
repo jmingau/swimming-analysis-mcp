@@ -14,6 +14,7 @@ SwimSession (单次游泳记录输入)
 ├── medley_style: str (可选)               # 混合类型名称，如 "自蛙 (150+25)"，非混合泳时可为空
 ├── training_type: str (必填)              # 训练项目名称，如 "自由泳技术"
 ├── training_plan: str (可选)              # 训练计划名称，如 "基础训练计划"
+├── anomaly_flags: list[str] (可选)        # 异常标记，如：["休息时间异常"]
 │
 ├── 距离与时间
 │   ├── distance: int                      # 距离（米）。打腿等计时训练填 0

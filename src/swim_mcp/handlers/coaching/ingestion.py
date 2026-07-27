@@ -49,6 +49,7 @@ class SwimSession(TypedDict):
     temperature: int
     personal_feeling: str | None
     remark: str | None
+    anomaly_flags: list[str] | None
 
 
 @tool
@@ -86,7 +87,8 @@ async def record_swim_session(
             pte: int 泳池训练效果/表现 e.g. 0.5
             temperature: int 池水温度 e.g. 25
             personal_feeling: str 个人感觉
-            remark: str 备注信息
+            remark: str 备注信息,
+            anomaly_flags: list[str], 异常标签，如：["休息时间异常"]
 
     Returns:
         CoachingResponse({ success: bool, message: str, data: any })
