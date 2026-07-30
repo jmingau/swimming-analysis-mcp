@@ -561,3 +561,62 @@ async def get_swim_best_records(
         response.message, response.error_id = safe_error(logger, "get_swim_best_records failed", "查询失败")
 
     return response
+
+
+async def get_training_group_analysis(
+    ctx: Context,
+    record_numbers: list[str],
+    include_recovery: bool = True
+) -> CoachingResponse:
+    """
+    查询指定训练记录的分组训练表现情况，返回组级聚合数据和组间趋势。
+
+    适用场景：
+    - 间歇练习（有明确的分组和休息）
+    - 持续游（如 1000m 自由泳有氧持续游的分段表现）
+    - 无划臂练习中的分组（例如 8×50m 打腿）
+
+    趋势说明：
+    - 工具只返回趋势数据（pace_trend、swolf_trend、recovery_trend 等）
+    - 综合评估由模型根据趋势数据自行判断
+
+    Args:
+        record_numbers: 训练记录编号列表，如 ["20260105165300", "20260112171100"]。
+                        上限 5 条，超过时工具将截断前 5 条并提示。
+        include_recovery: 是否包含心率恢复数据（默认 True）。
+                         关闭可减少返回数据量。
+
+    Returns:
+        CoachingResponse.data: list[dict]，每条记录对应一个分析对象：
+
+        {
+            "record_number": "20260105165300",
+            "training_type": "间歇练习",
+            "group_count": 5,
+            "groups": [
+                {
+                    "group_number": 1,
+                    "distance_meters": 100,
+                    "duration_seconds": 134.9,
+                    "avg_pace_sec_per_100m": 134.9,
+                    "avg_heart_rate": 142,
+                    "max_heart_rate": 152,
+                    "avg_swolf": 93,
+                    "total_stroke_count": 26,
+                    "avg_stroke_rate": 23,
+                    "recovery": {                      # 仅当 include_recovery=True 且存在恢复数据
+                        "end_heart_rate": 145,
+                        "recovery_heart_rate": 132,
+                        "heart_rate_recovery": 0.09,
+                        "recovery_duration_seconds": 60.0
+                    }
+                }
+            ],
+            "trends": {
+                "pace": "improving (-2.5%)",          # 配速趋势
+                "swolf": "stable",                     # SWOLF 趋势
+                "heart_rate": "rising (+3%)",          # 心率趋势
+                "recovery": "declining"                # 恢复趋势（仅当 include_recovery=True）
+            }
+        }
+    """

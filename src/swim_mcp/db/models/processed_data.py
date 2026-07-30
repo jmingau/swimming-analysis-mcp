@@ -249,9 +249,9 @@ class FactSwimSegment(ProcessedData):
     segment_type = Column(SQLEnum(SegmentTypeEnum, native_enum=True,
                                   values_callable=lambda e: [m.value for m in e]),
                         comment=f"泳段类型（基本/手动）,可选：{[e.value for e in SegmentTypeEnum]}")
-    segment_stroke = Column(String(50), nullable=False, comment='泳姿')
-    segment_distance_meters = Column(SmallInteger, nullable=False, comment='泳段距离,单位米')
-    segment_duration_seconds = Column(Float, nullable=False, comment='泳段时长,单位秒')
+    segment_stroke = Column(String(50), comment='泳姿')
+    segment_distance_meters = Column(SmallInteger, comment='泳段距离,单位米')
+    segment_duration_seconds = Column(Float, comment='泳段时长,单位秒')
     segment_pace_seconds_per_100m = Column(Float, comment='泳段配速,单位秒/100米')
     segment_swolf = Column(SmallInteger, comment='泳段SWOLF值')
     segment_stroke_count = Column(SmallInteger, comment='泳段划水次数')  # 新增

@@ -24,7 +24,7 @@ from ..db.models import (
     AnaWeeklySummary,
     AnaPersonalBaselineMetrics
 )
-from ..db.enums import HeartZoneEnum
+from ..db.enums import HeartZoneEnum, SegmentTypeEnum
 from ..utils.metric_calculate import (
     compute_avg_pace_from_records,
     compute_avg_stroke_rate_from_records,
@@ -1010,7 +1010,8 @@ class CoachingService:
             FactSwimSegment.segment_avg_heart_rate.label("segment_heart_rate"),
             FactSwimSegment.segment_max_heart_rate.label("segment_max_heart_rate")
         ).where(
-            FactSwimSegment.training_record_id.in_(sorted_ids)
+            FactSwimSegment.training_record_id.in_(sorted_ids),
+            FactSwimSegment.segment_type != SegmentTypeEnum.IDLE.value,
         ).order_by(
             FactSwimSegment.segment_id.asc()
         )

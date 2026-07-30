@@ -526,12 +526,15 @@ class FactSwimSegmentAutoTransformer:
     raw_data_swim_segment → fact_swim_segment
 
     规则：
-      1. 仅保留「基本 / 手动」类型的分段数据
+      1. 保留「基本 / 手动 / 空闲」分段
       2. 按开始时间排序后，重置连续的 segment_number
       3. 计算划距 segment_stroke_distance_cm（矢量化 np.where）
-      4. 依据空闲分段边界计算 group_id（含空闲分段参与分组判定，输出时排除空闲）
+      4. 空闲分段参与分组边界判定；
+         空闲分段 group_id = 左侧相邻游进分段的 group_id（首空闲 → 0）
     """
-    _KEEP_TYPES = [SegmentTypeEnum.BASIC.value, SegmentTypeEnum.MANUAL.value]
+    _OUTPUT_TYPES = [SegmentTypeEnum.BASIC.value,
+                     SegmentTypeEnum.MANUAL.value,
+                     SegmentTypeEnum.IDLE.value]
     _IDLE_TYPE = SegmentTypeEnum.IDLE.value
 
     def extract(self, session_id: str, segment_rows: list) -> list:
@@ -571,30 +574,28 @@ class FactSwimSegmentAutoTransformer:
         # 按开始时间排序（空闲分段也需参与分组边界判定）
         df = df.sort_values("start_time", kind="stable").reset_index(drop=True)
 
-        # 参照 _split_and_count_event_strokes 的累积和分组方式：
+        # 使用累积和分组方式：
         #   空闲分段 = 分割点；is_idle.cumsum() 自然形成分组窗口
-        #   raw_group = cumsum + 1 使得首行非空闲时从 1 开始
-        #   首行为空闲时 raw_group 会出现跳跃（如 2,2,2…），
-        #   过滤后通过 rank(method='dense') 重映射为连续的 1,2,3…
+        #   “空闲”分段的group_id=相邻游进分段（向左）的 group_id
         is_idle = df["segment_type"] == self._IDLE_TYPE
-        df["raw_group"] = is_idle.cumsum() + 1
+        raw_group = is_idle.shift(1, fill_value=False)
+        if is_idle[0]:
+            df["group_id"] = raw_group.cumsum()
+        else:
+            df["group_id"] = raw_group.cumsum() + 1
 
-        # 仅输出「基本 / 手动」分段，排除空闲
-        out = df[~is_idle & df["segment_type"].isin(self._KEEP_TYPES)].reset_index(drop=True)
-        # 重映射 group_id 为从 1 开始的连续整数
-        out["group_id"] = out["raw_group"].rank(method="dense").astype(int)
-        del out['raw_group']
-        # 重置连续 segment_number
-        out["segment_number"] = range(1, len(out) + 1)
+        # 重新编号（所有类型连续）
+        df["segment_number"] = range(1, len(df) + 1)
 
-        # 计算划距（厘米）；无划次时返回 0
-        out["segment_stroke_distance_cm"] = np.where(
-            out['stroke_count'] != 0,
-            (out['distance_meters'] / out['stroke_count'] * 100).round(),
-            0   # 分母为0时的默认值，也可设为 np.nan
-        ).astype(int)
-        out.rename(columns=need_map, inplace=True)
-        facts = out.replace({np.nan: None, pd.NaT: None}).to_dict(orient="records")
+        # 计算划距
+        df["segment_stroke_distance_cm"] = np.where(
+            df['stroke_count'] != 0,
+            (df['distance_meters'] / df['stroke_count'] * 100).round(),
+            0,
+        )
+
+        df.rename(columns=need_map, inplace=True)
+        facts = df.replace({np.nan: None, pd.NaT: None}).to_dict(orient="records")
 
         return facts
 
