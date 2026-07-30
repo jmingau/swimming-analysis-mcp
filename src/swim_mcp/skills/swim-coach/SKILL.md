@@ -78,7 +78,7 @@ description: 私人游泳教练技能 — 基于真实训练数据，提供个�
 | 更新混合泳组合 | `update_swim_medley_style` |
 | 更新训练类型 | `update_training_type` |
 | 更新训练计划 | `update_training_plan` |
-| 批量确认草稿 | `confirm_drafts_batch` | `confirmations`（列表） |
+| 批量确认草稿 | `confirm_drafts_batch` |
 
 > ⚠️ 写入规则：只更新用户提供的字段，禁止删除任何现有数据，未经确认禁止执行任何写操作。
 

@@ -16,6 +16,7 @@ load_dotenv()
 
 from swim_mcp.services.elt_service import AutoELTService
 from swim_mcp.utils.logger import setup_logger
+from swim_mcp.utils.elt import to_datetime
 from swim_mcp.db import get_db_manager
 from swim_mcp.utils.cache import JsonFileCache
 from datetime import datetime
@@ -91,14 +92,24 @@ def main(start, end, env, cron, tables, batch_size, force):
             # 写入共享缓存，供下游任务（周报/月报/PB）使用
             cache_path = Path(os.getenv("TEMP_DIR"))
             shared_cache = JsonFileCache(cache_path / "process_raw_sessions.json")
-            shared_cache.set("latest_swim_record_date", result.last_processed_record_date)
-            shared_cache.set("processed_datetime", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
-            shared_cache.set("source", "auto")
-            shared_cache.flush()
-            logger.info(
-                "Updated shared cache: latest_swim_record_date=%s",
-                result.last_processed_record_date
+            existing_latest = shared_cache.get("latest_swim_record_date")
+            should_update = (
+                not existing_latest
+                or to_datetime(result.last_processed_record_date)
+                > to_datetime(existing_latest)
             )
+            if should_update:
+                shared_cache.set("latest_swim_record_date", result.last_processed_record_date)
+                shared_cache.set("processed_datetime", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+                shared_cache.set("source", "auto")
+                shared_cache.flush()
+                logger.info(
+                    "Updated shared cache: latest_swim_record_date=%s",
+                    result.last_processed_record_date
+                )
+            else:
+                logger.info("Skipped cache update: %s <= %s",
+                            result.last_processed_record_date, existing_latest)
     else:
         logger.error(result.message)
 
