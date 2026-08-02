@@ -12,7 +12,6 @@ import pandas as pd
 # ============================================================================
 # 趋势分析
 # ============================================================================
-
 def get_trend_with_confidence(
     values: List[float],
     metric_name: str = "pace",
@@ -180,6 +179,173 @@ def get_trend_with_confidence(
         "magnitude": abs(abs_change),
         "main_change_percent": rel_change,           # 主要变化百分比
         "first_last_change_percent": first_last_change_pct,  # 保留首尾比较，便于调试
+        "data_points": n,
+        "recommendation": recommendation,
+        "first_value": first_val,
+        "last_value": last_val,
+        "avg_first_segment": avg_first,
+        "avg_last_segment": avg_last
+    }
+
+
+def get_hr_recovery_trend(
+    recovery_rates: List[float],
+    abs_threshold: float = 0.05,
+    rel_threshold_percent: float = 10.0
+) -> Dict[str, Union[str, float, int, None]]:
+    """
+    分析心率恢复率的趋势。恢复率属于"越大越好"指标。
+
+    Args:
+        recovery_rates: 按时间顺序排列的恢复率列表（小数形式，如 0.065 表示 6.5%）
+        abs_threshold: n=2/n=3时的绝对阈值（默认0.05，即5个百分点）
+        rel_threshold_percent: n>=4时的相对变化阈值（默认10%）
+
+    Returns:
+        趋势分析结果字典，包含以下键：
+        - trend: 英文趋势标签 (improving / stable / declining / insufficient_data)
+        - trend_cn: 中文趋势标签
+        - magnitude: 主要变化量的绝对值
+        - main_change_percent: 主要变化百分比
+        - data_points: 数据点个数
+        - recommendation: 建议文本
+        - first_value / last_value: 首尾值
+        - avg_first_segment / avg_last_segment: 前后1/3均值（n>=4时）
+    """
+    n = len(recovery_rates)
+
+    if n == 0:
+        return {
+            "trend": "insufficient_data",
+            "trend_cn": "数据不足",
+            "magnitude": None,
+            "main_change_percent": None,
+            "data_points": 0,
+            "recommendation": "无恢复率数据，无法分析趋势。",
+            "first_value": None,
+            "last_value": None
+        }
+
+    first_val = recovery_rates[0]
+    last_val = recovery_rates[-1]
+
+    def _format_trend(is_improving: bool, is_stable: bool) -> str:
+        if is_stable:
+            return "stable"
+        return "improving" if is_improving else "declining"
+
+    def _format_trend_cn(is_improving: bool, is_stable: bool) -> str:
+        if is_stable:
+            return "稳定"
+        return "改善" if is_improving else "下降"
+
+    # n=1
+    if n == 1:
+        return {
+            "trend": "insufficient_data",
+            "trend_cn": "数据不足",
+            "magnitude": None,
+            "main_change_percent": None,
+            "data_points": 1,
+            "recommendation": "仅有一组恢复率数据，无法判断趋势。",
+            "first_value": first_val,
+            "last_value": last_val
+        }
+
+    first_last_change_pct = ((last_val - first_val) / first_val * 100) if first_val != 0 else 0.0
+
+    # n=2
+    if n == 2:
+        delta = last_val - first_val
+        abs_delta = abs(delta)
+        is_stable = abs_delta <= abs_threshold
+        is_improving = delta > 0
+
+        recommendation = (
+            f"基于仅 {n} 组数据，趋势仅供参考。"
+            f"恢复率从 {first_val:.1%} 变为 {last_val:.1%}，"
+            f"{'变化较小' if is_stable else '有一定变化'}。"
+            "建议积累更多训练数据以获得可靠结论。"
+        )
+
+        return {
+            "trend": _format_trend(is_improving, is_stable),
+            "trend_cn": _format_trend_cn(is_improving, is_stable),
+            "magnitude": abs_delta,
+            "main_change_percent": first_last_change_pct,
+            "data_points": n,
+            "recommendation": recommendation,
+            "first_value": first_val,
+            "last_value": last_val
+        }
+
+    # n=3
+    if n == 3:
+        delta = last_val - first_val
+        abs_delta = abs(delta)
+        threshold = abs_threshold * 1.2
+        is_stable = abs_delta < threshold
+        is_improving = delta > 0
+
+        recommendation = (
+            f"基于 {n} 组数据，趋势判断仅供参考。"
+            f"恢复率从 {first_val:.1%} 到 {last_val:.1%}，"
+            f"{'变化较小' if is_stable else '有一定变化'}。"
+            "建议积累更多训练数据。"
+        )
+
+        return {
+            "trend": _format_trend(is_improving, is_stable),
+            "trend_cn": _format_trend_cn(is_improving, is_stable),
+            "magnitude": abs_delta,
+            "main_change_percent": first_last_change_pct,
+            "data_points": n,
+            "recommendation": recommendation,
+            "first_value": first_val,
+            "last_value": last_val
+        }
+
+    # n >= 4: 前后1/3均值比较
+    n_third = max(1, n // 3)
+    first_third = recovery_rates[:n_third]
+    last_third = recovery_rates[-n_third:]
+
+    avg_first = sum(first_third) / len(first_third)
+    avg_last = sum(last_third) / len(last_third)
+    abs_change = avg_last - avg_first
+    rel_change = (abs_change / avg_first * 100) if avg_first != 0 else 0.0
+
+    is_stable = abs(rel_change) < rel_threshold_percent
+    is_improving = abs_change > 0
+
+    if is_stable:
+        recommendation = (
+            f"基于 {n} 组数据，恢复率趋势稳定。"
+            f"前后均值分别为 {avg_first:.1%} 和 {avg_last:.1%}，"
+            f"相对变化 {rel_change:.1f}%，在阈值范围内。"
+            "说明组间恢复能力保持平稳。"
+        )
+    elif is_improving:
+        recommendation = (
+            f"基于 {n} 组数据，恢复能力呈改善趋势。"
+            f"恢复率从前期均值 {avg_first:.1%} 提升至后期均值 {avg_last:.1%}，"
+            f"相对变化 +{rel_change:.1f}%。"
+            "说明心肺恢复能力在训练中保持良好或有所提升。"
+        )
+    else:
+        recommendation = (
+            f"基于 {n} 组数据，恢复能力呈下降趋势。"
+            f"恢复率从前期均值 {avg_first:.1%} 降至后期均值 {avg_last:.1%}，"
+            f"相对变化 {rel_change:.1f}%。"
+            "提示疲劳可能在累积，建议关注训练负荷和休息安排。"
+        )
+
+    return {
+        "trend": _format_trend(is_improving, is_stable),
+        "trend_cn": _format_trend_cn(is_improving, is_stable),
+        "magnitude": abs(abs_change),
+        "main_change_percent": rel_change,
+        "first_last_change_percent": first_last_change_pct,
         "data_points": n,
         "recommendation": recommendation,
         "first_value": first_val,

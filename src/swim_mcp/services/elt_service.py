@@ -244,7 +244,7 @@ class BaseELTService:
         """
         from operator import itemgetter
 
-        result = ETLResult()
+        result = ETLResult(success=True)
         swim_training_data = processed_rows.get('swim_training')
         if not swim_training_data:
             result.success = True
@@ -585,22 +585,27 @@ class ELTService(BaseELTService):
             force: 强制模式，当 choices 仅含 swim_training 时可覆盖 auto_parse 记录
         """
         result = ETLResult()
-        training_only = (len(choices) == 1 and "swim_training" in choices)
+        choices = set(choices) # 去重
+        len_choices = len(choices)
+        training_only = (len_choices == 1 and "swim_training" in choices)
         try:
             result.message = "No data to process"
             for raw_rows in self.load_raw_sessions(start_date, end_date, batch_size, force):
                 processed_rows = self.transform_raw_sessions(raw_rows, choices)
                 _r = self.insert_processed_sessions(
                     processed_rows, force=force, training_only=training_only)
-                if _r.processed > 0:
+                if _r.processed > 0 and len_choices==3:
                     self._update_completion_status(raw_rows)
                 result.processed += _r.processed
                 result.skipped += _r.skipped
+            if result.processed > 0 and len_choices==3:
                 last_record_date = raw_rows[-1]["record_date"]
                 result.last_processed_record_date = last_record_date.strftime("%Y-%m-%d %H:%M:%S") \
                     if isinstance(last_record_date, datetime) else last_record_date
-                result.message = "Processed sessions from {} to {}, processed {} rows, skipped {} rows.".format(
-                    start_date, end_date, result.processed, result.skipped)
+            else:
+                result.last_processed_record_date = None
+            result.message = "Processed sessions from {} to {}, processed {} rows, skipped {} rows.".format(
+                start_date, end_date, result.processed, result.skipped)
             result.success = True
         except Exception as e:
             result.failed = result.processed + result.skipped
@@ -790,32 +795,39 @@ class AutoELTService(BaseELTService):
         """写入自动解析流事实数据。"""
         from operator import itemgetter
 
-        result = ETLResult()
+        result = ETLResult(success=True)
         swim_training_data = processed_rows.get('swim_training')
-        if not swim_training_data:
+        fact_data = [processed_rows.get(k) for k in ('swim_training', 'swim_segment', 'swim_heart_rate_zone')]
+        if all(fact_data):
             result.success = True
             result.message = "没有数据需要处理"
             return result
-
+        
+        record_ids = None
         with self._db_manager.write_session() as session:
-            record_ids = list(map(itemgetter("training_record_id"), swim_training_data))
-            insert_training = get_upsert_stmt(session, swim_training_data,
-                                              FactSwimTraining,
-                                              ["training_record_id"], "do_update")
-            _res = session.execute(insert_training)
-            result.processed = _res.rowcount
-            result.skipped = len(swim_training_data) - result.processed
+            swim_training_data = fact_data[0]
+            if swim_training_data:
+                record_ids = list(map(itemgetter("training_record_id"), swim_training_data))
+                insert_training = get_upsert_stmt(session, swim_training_data,
+                                                FactSwimTraining,
+                                                ["training_record_id"], "do_update")
+                _res = session.execute(insert_training)
+                result.processed = _res.rowcount
+                result.skipped = len(swim_training_data) - result.processed
 
-            if _res.rowcount <= 0:
-                return result
-
-            seg_data = processed_rows.get('swim_segment')
+            seg_data = fact_data[1]
             if seg_data:
+                if record_ids is None:
+                    record_ids = set(map(itemgetter("training_record_id"), seg_data))
                 self._merge_fact_segments(session, record_ids, seg_data)
+                result.processed = len(record_ids)
 
-            hr_data = processed_rows.get('swim_heart_rate_zone')
+            hr_data = fact_data[2]
             if hr_data:
+                if record_ids is None:
+                    record_ids = set(map(itemgetter("training_record_id"), hr_data))
                 self._merge_fact_hr_zones(session, record_ids, hr_data)
+                result.processed = len(record_ids)
 
         return result
 
@@ -833,25 +845,30 @@ class AutoELTService(BaseELTService):
         """
         result = ETLResult()
         try:
+            choices = set(choices)
+            len_choices = len(choices)
             result.message = "No data to process"
             for items in self.load_auto_sessions(start_date, end_date, batch_size, force=force):
                 processed_rows = self.transform_auto_sessions(items, choices)
                 _r = self._insert_auto_fact_data(processed_rows)
-                if _r.processed > 0:
+                if _r.processed > 0 and len_choices == 3:
                     self._update_completion_status(items)
                 result.processed += _r.processed
                 result.skipped += _r.skipped
+            if result.processed > 0 and len_choices == 3:
                 last_session = items[-1]
                 last_record_date = last_session.get("record_date")
                 result.last_processed_record_date = (
                     last_record_date.strftime("%Y-%m-%d %H:%M:%S")
                     if isinstance(last_record_date, datetime) else last_record_date
                 )
-                result.message = (
-                    "Processed auto sessions from {} to {}, processed {} rows, "
-                    "skipped {} rows.".format(start_date, end_date,
-                                              result.processed, result.skipped)
-                )
+            else:
+                result.last_processed_record_date = None
+            result.message = (
+                "Processed auto sessions from {} to {}, processed {} rows, "
+                "skipped {} rows.".format(start_date, end_date,
+                                            result.processed, result.skipped)
+            )
             result.success = True
         except Exception as e:
             result.failed = result.processed + result.skipped

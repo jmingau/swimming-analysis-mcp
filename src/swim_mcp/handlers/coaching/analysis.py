@@ -561,3 +561,91 @@ async def get_swim_best_records(
         response.message, response.error_id = safe_error(logger, "get_swim_best_records failed", "查询失败")
 
     return response
+
+
+@tool
+async def get_training_group_analysis(
+    ctx: Context,
+    record_numbers: list[str],
+    include_recovery: bool = True
+) -> CoachingResponse:
+    """
+    查询指定训练记录的分组训练表现情况，返回组级聚合数据和组间趋势。
+
+    适用场景：
+    - 间歇练习（有明确的分组和休息）
+    - 持续游（如 1000m 自由泳有氧持续游的分段表现）
+    - 无划臂练习中的分组（例如 8×50m 打腿）
+
+    Args:
+        record_numbers: 训练记录编号列表，如 ["20260105165300", "20260112171100"]。
+                        上限 5 条。
+        include_recovery: 是否包含心率恢复数据（默认 True）。
+
+    Returns:
+        CoachingResponse.data: list[dict]，每条记录对应一个分析对象：
+
+        {
+            "record_number": "20260105165300",
+            "training_type": "间歇练习",
+            "swim_style": "自由泳",
+            "pool_length": "25m",
+            "group_count": 3,
+            "groups": [
+                {
+                    "group_number": 1,
+                    "distance_meters": 100,
+                    "duration_seconds": 134.9,
+                    "avg_pace_sec_per_100m": 134.9,
+                    "avg_heart_rate": 142,
+                    "max_heart_rate": 152,
+                    "avg_swolf": 93,
+                    "total_stroke_count": 26,
+                    "avg_stroke_rate": 23,
+                    "recovery": {
+                        "end_heart_rate": 152,
+                        "recovery_heart_rate": 138,
+                        "recovery_rate": 0.0921,
+                        "recovery_bpm:: 14,
+                        "recovery_duration_seconds": 60.0
+                    }
+                }
+            ],
+            "trends": {
+                "pace": "improving (-2.5%)",
+                "swolf": "stable",
+                "heart_rate": "rising (+3%)",
+                "recovery": "degrading"
+            }
+        }
+
+        group_id=0 的训练前空闲不参与分析；
+        无空闲分段的分组不包含 recovery 字段。
+    """
+    response = CoachingResponse(success=True, data=None, message="查询成功！")
+    # 去重
+    records_input = list(set(record_numbers))
+    len_records = len(records_input) 
+    logger.info(
+            "get_training_group_analysis: count=%d, include_recovery=%s",
+            len_records, include_recovery,
+        )
+
+    # 限制查询ID数量
+    MAX_RECORDS = 5
+    if len_records > MAX_RECORDS:
+        records_input = records_input[:MAX_RECORDS]
+        response.message += f"最多支持查询 {MAX_RECORDS} 条记录，已截取前 {MAX_RECORDS} 条"
+    
+    try:
+        db_manager = ctx.lifespan_context.db
+        with db_manager.read_session() as session:
+            service = CoachingService(session)
+            result = service.get_training_group_analysis(records_input, include_recovery)
+            response.data = result
+    except Exception:
+        response.success = False
+        response.message, response.error_id = safe_error(
+            logger, "get_training_group_analysis"
+        )
+    return response

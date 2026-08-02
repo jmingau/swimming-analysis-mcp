@@ -24,7 +24,7 @@ from ..db.models import (
     AnaWeeklySummary,
     AnaPersonalBaselineMetrics
 )
-from ..db.enums import HeartZoneEnum
+from ..db.enums import HeartZoneEnum, SegmentTypeEnum
 from ..utils.metric_calculate import (
     compute_avg_pace_from_records,
     compute_avg_stroke_rate_from_records,
@@ -36,7 +36,8 @@ from ..utils.metric_calculate import (
     compute_distance_distribution_from_records,
     compute_avg_heart_rate_from_records,
     compute_heart_rate_zone_pct,
-    get_trend_with_confidence
+    get_trend_with_confidence,
+    get_hr_recovery_trend
 )
 from ..db.utils import get_extra_filters
 from ..handlers.coaching import CoachingResponse
@@ -992,7 +993,11 @@ class CoachingService:
         """
         # 去重，排序
         sorted_ids = sorted(set(record_ids))
-        stmt = select(
+        conditions = [
+            FactSwimSegment.training_record_id.in_(sorted_ids),
+            FactSwimSegment.segment_type != SegmentTypeEnum.IDLE.value
+        ]
+        select_columns = [
             FactSwimSegment.training_record_id.label("record_number"),
             FactSwimSegment.segment_start_time.label("start_time"),
             FactSwimSegment.segment_end_time.label("end_time"),
@@ -1009,11 +1014,8 @@ class CoachingService:
             FactSwimSegment.segment_stroke_distance_cm,
             FactSwimSegment.segment_avg_heart_rate.label("segment_heart_rate"),
             FactSwimSegment.segment_max_heart_rate.label("segment_max_heart_rate")
-        ).where(
-            FactSwimSegment.training_record_id.in_(sorted_ids)
-        ).order_by(
-            FactSwimSegment.segment_id.asc()
-        )
+        ]
+        stmt = self._fetch_swim_segments_query(select_columns, conditions)
 
         # 分页
         if offset:
@@ -1082,3 +1084,218 @@ class CoachingService:
         has_more = len(records) > limit
        
         return records[:limit], has_more, next_offset
+    
+    def get_training_group_analysis(
+        self, record_numbers: list[str], include_recovery: bool = True
+    ) -> list[dict]:
+        """训练分组分析：按 group_id 聚合分段数据并计算组间趋势。
+
+        适用场景：
+        - 间歇练习（有明确的分组和休息）
+        - 持续游的分段表现
+        - 无划臂练习中的分组
+
+        Args:
+            record_numbers: 训练记录编号列表
+            include_recovery: 是否包含心率恢复数据
+        """
+        # ── 查询记录基本信息及分段数据 ──
+        records = self._query_training_group_datas(record_numbers)
+
+        results = []
+        for record in records:
+            training_type = record.get('training_type')
+            training_intensity = record.get('training_intensity')
+            swim_style = record.get('style_name')
+            medley_style = record.get('medley_style')
+            pool_length = record.get('pool_length')
+            record_analysis = {
+                            "record_number": record.get('record_number'),
+                            "training_type": training_type,
+                            "swim_style": swim_style,
+                            "pool_length": pool_length
+                        }
+            if training_intensity:
+                record_analysis['training_intensity'] = training_intensity
+            if medley_style:
+                record_analysis['medley_style'] = medley_style
+                
+            record_analysis.update(self._calculate_segment_group_analysis(record.get('swim_segments'), include_recovery))
+            results.append(record_analysis)
+            
+        return results
+
+    def _calculate_segment_group_analysis(self, segments: list[dict], include_recovery: bool = True) -> dict:
+        """
+        获取分段组分析数据
+        :param segments: 分段数据
+        :param include_recovery: 是否包含心率恢复
+        :return: 分组分析数据
+        """
+        if not segments:
+            return {'group_count': 0, 'groups': None, 'trends': None}
+        
+        segment_df = pd.DataFrame(segments)
+        valid_group_mask = segment_df['group_number'] > 0
+        valid_segments_df = segment_df[valid_group_mask]
+        if valid_segments_df.empty:
+            return {'group_count': 0, 'groups': None, 'trends': None}
+
+        groups = []
+        avg_swolfs = []
+        avg_paces = []
+        avg_hrs = []
+        recovery_rates = []
+        for group_no, group in valid_segments_df.groupby('group_number'):
+            is_idle_group = group['segment_type'] == SegmentTypeEnum.IDLE.value
+            idle_group = group[is_idle_group]
+            exercise_group = group[~is_idle_group]
+            max_hr = int(exercise_group['segment_max_heart_rate'].max())
+            group_analysis = {
+                "group_number": group_no,
+                "distance_meters": int(exercise_group["segment_distance_meters"].sum()),
+                "duration_seconds": round(float(exercise_group["segment_duration_seconds"].sum()), 1),
+                "total_stroke_count": int(exercise_group["segment_stroke_count"].sum()),
+                "avg_swolf": int(exercise_group["segment_swolf"].sum()),
+                "avg_stroke_rate": compute_avg_stroke_rate_from_records(exercise_group, 'segment_stroke_count', 
+                                                                        'segment_duration_seconds'),
+                "avg_pace_sec_per_100m": compute_avg_pace_from_records(exercise_group, 'segment_distance_meters', 
+                                                                       'segment_duration_seconds', 'segment_stroke_count'),
+                "avg_stroke_distance_cm": compute_avg_stroke_distance_from_records(exercise_group, 'segment_distance_meters',
+                                                                                   'segment_stroke_count'),
+                "avg_heart_rate": compute_avg_heart_rate_from_records(exercise_group, 'segment_avg_heart_rate', 
+                                                                      'segment_duration_seconds'),
+                "max_heart_rate": max_hr
+            }
+            if group_analysis["avg_swolf"]:
+                avg_swolfs.append(group_analysis["avg_swolf"])
+            if group_analysis["avg_pace_sec_per_100m"]:
+                avg_paces.append(group_analysis["avg_pace_sec_per_100m"])
+            if group_analysis["avg_heart_rate"]:
+                avg_hrs.append(group_analysis["avg_heart_rate"])
+
+            if not include_recovery:
+                groups.append(group_analysis)
+                continue
+
+            recovery = None
+            if not idle_group.empty:
+                # Recovery HR: 空闲段的最低心率
+                recovery_hr = idle_group.iloc[0]['segment_min_heart_rate']
+                rest_duration = idle_group.iloc[0]['segment_duration_seconds']
+        
+                # 计算恢复率
+                recovery_rate = round(float((max_hr - recovery_hr) / max_hr),4) if max_hr != 0 else 0.0
+                recovery_bpm = int(max_hr - recovery_hr) if max_hr != 0 else 0
+                recovery = {
+                            "end_heart_rate": int(max_hr),
+                            "recovery_heart_rate": int(recovery_hr),
+                            "recovery_rate": recovery_rate,
+                            'recovery_bpm': recovery_bpm,
+                            "recovery_duration_seconds": round(rest_duration, 1),
+                        }
+                recovery_rates.append(recovery_rate)
+            group_analysis["recovery"] = recovery
+            groups.append(group_analysis)
+
+        # 趋势计算
+        trends = {}
+        if groups:
+            if avg_paces:
+                trends["pace"] = get_trend_with_confidence(avg_paces, metric_name="pace")["trend"]
+            if avg_swolfs:
+                trends["swolf"] = get_trend_with_confidence(avg_swolfs, metric_name="swolf")["trend"]
+            if avg_hrs:
+                trends["heart_rate"] = get_trend_with_confidence(avg_hrs, metric_name="heart_rate")["trend"]
+            if include_recovery:
+                trends["recovery"] = get_hr_recovery_trend(recovery_rates)["trend"]
+
+        return {
+            "group_count": len(groups),
+            "groups": groups,
+            "trends": trends
+        }
+
+    def _fetch_swim_segments_query(self, select_columns: list, conditions: list) -> select:
+        """
+        获取查询语句
+        :param select_columns: 查询字段
+        :param conditions: 查询条件
+        :return: select
+        """
+        stmt = select(
+            *select_columns
+        ).where(
+            *conditions
+        ).order_by(
+            FactSwimSegment.training_record_id.asc(),
+            FactSwimSegment.segment_number.asc()
+        )
+
+        return stmt
+
+    def _query_training_group_datas(self, training_record_ids: list) -> list[dict]:
+        """
+        查询分组分析需要的数据（包括会话和分段数据）
+
+        :param training_record_ids: 训练记录ID列表
+        :return: 训练记录ID对应的数据，格式：{record_number: {data}}
+        """
+        # 去重
+        record_numbers = list(set(training_record_ids))
+        stmt = select(
+                    FactSwimTraining.training_record_id.label("record_number"),
+                    FactSwimTraining.pool_length,
+                    DimSwimStyles.style_name,
+                    DimSwimCombinations.combination_name.label("medley_style"),
+                    DimTrainingTypes.training_type_name.label("training_type"),
+                    DimTrainingTypes.training_purpose,
+                    DimTrainingTypes.intensity_level.label("training_intensity")
+                ).select_from(FactSwimTraining).join(
+                    DimSwimStyles,
+                    FactSwimTraining.style_id == DimSwimStyles.style_id
+                ).outerjoin(
+                    DimSwimCombinations,
+                    FactSwimTraining.medley_style_id == DimSwimCombinations.combination_id
+                ).outerjoin(
+                    DimTrainingTypes,
+                    FactSwimTraining.training_type_id == DimTrainingTypes.training_type_id
+                ).where(
+                    FactSwimTraining.training_record_id.in_(record_numbers)
+                ).order_by(
+                    FactSwimTraining.training_record_id.asc()
+                )
+
+        records = {}
+        for row in self._reader.execute(stmt).mappings():
+            record_id = row["record_number"]
+            records[record_id] = {
+                k: (v.value if isinstance(v, Enum) else v) for k, v in row.items()
+            }
+            records[record_id]["swim_segments"] = []
+
+        if records:
+            select_columns = [
+                FactSwimSegment.training_record_id.label("record_number"),
+                FactSwimSegment.segment_type,
+                FactSwimSegment.group_id.label("group_number"),
+                FactSwimSegment.segment_number,
+                FactSwimSegment.segment_duration_seconds,
+                FactSwimSegment.segment_distance_meters,
+                FactSwimSegment.segment_stroke_count,
+                FactSwimSegment.segment_swolf,
+                FactSwimSegment.segment_avg_heart_rate,
+                FactSwimSegment.segment_max_heart_rate,
+                FactSwimSegment.segment_min_heart_rate
+            ]
+            conditions = [
+                FactSwimSegment.training_record_id.in_(record_numbers)
+            ]
+            stmt = self._fetch_swim_segments_query(select_columns, conditions)
+            for row in self._reader.execute(stmt).mappings():
+                record_id = row["record_number"]
+                records[record_id]["swim_segments"].append({
+                    k: (v.value if isinstance(v, Enum) else v) for k, v in row.items()
+                })
+
+        return records.values()
