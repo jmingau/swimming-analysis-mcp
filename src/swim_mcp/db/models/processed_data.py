@@ -236,7 +236,7 @@ class FactSwimSegment(ProcessedData):
     __tablename__ = 'fact_swim_segment'
     __table_args__ = (
         CheckConstraint('segment_distance_meters >= 0', name='chk_segment_distance'),
-        CheckConstraint('segment_duration_seconds > 0', name='chk_segment_duration'),
+        CheckConstraint('segment_duration_seconds >= 0', name='chk_segment_duration'),
         CheckConstraint('segment_number > 0', name='chk_segment_number'),
     )
     

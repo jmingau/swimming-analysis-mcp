@@ -1156,7 +1156,7 @@ class CoachingService:
                 "distance_meters": int(exercise_group["segment_distance_meters"].sum()),
                 "duration_seconds": round(float(exercise_group["segment_duration_seconds"].sum()), 1),
                 "total_stroke_count": int(exercise_group["segment_stroke_count"].sum()),
-                "avg_swolf": int(exercise_group["segment_swolf"].sum()),
+                "avg_swolf": int(round(exercise_group["segment_swolf"].mean())),
                 "avg_stroke_rate": compute_avg_stroke_rate_from_records(exercise_group, 'segment_stroke_count', 
                                                                         'segment_duration_seconds'),
                 "avg_pace_sec_per_100m": compute_avg_pace_from_records(exercise_group, 'segment_distance_meters', 
