@@ -23,11 +23,10 @@ from ..utils.metric_calculate import (
     get_avg_pace_per_100m,
     get_avg_stroke_rate,
     get_avg_stroke_distance_cm,
-    get_avg_swolf,
-    get_weighted_avg_heart_rate,
+    get_avg_swolf
 )
 from ..db.utils import get_upsert_stmt
-from .file_parse_service import determine_equal_no_stroke_counts
+from .file_parse_service import determine_equal_no_stroke_counts, combine_segment_rows
 
 
 class FileConfirmService:
@@ -643,85 +642,7 @@ class FileConfirmService:
          - 平均心率（时间加权）= ∑(各段心率x各段用时) / ∑(各段用时)
          - 配速 = (∑(各段时间) / 单圈距离) × 100
         """
-        rows = sorted(rows, key=lambda r: r.get("start_time") or r.get("segment_number"))
-        first = rows[0]
-        last = rows[-1]
-
-        # ----- 简单求和 -----
-        total_duration = sum(r.get("duration_seconds") or 0 for r in rows)
-        avg_swolf      = sum(r.get("avg_swolf") or 0 for r in rows)
-        calories_burned= sum(r.get("calories_burned") or 0 for r in rows)
-        stroke_count   = sum(r.get("stroke_count") or 0 for r in rows)
-
-        # ----- 极值 -----
-        max_heart_rate = max(
-            (r["max_heart_rate"] for r in rows if r.get("max_heart_rate") is not None),
-            default=None
-        )
-        min_heart_rate = min(
-            (r["min_heart_rate"] for r in rows if r.get("min_heart_rate") is not None),
-            default=None
-        )
-
-        # ----- 距离（取最大值，符合原逻辑）-----
-        merged_distance = max(
-            (r.get("distance_meters") or 0 for r in rows),
-            default=0
-        )
-
-        # ----- 第一个非空值（水温和泳姿）-----
-        water_temperature_c = next(
-            (r["water_temperature_c"] for r in rows if r.get("water_temperature_c") is not None),
-            None
-        )
-        swim_style = next(
-            (r["swim_style"] for r in rows if r.get("swim_style") is not None),
-            None
-        )
-
-        # ----- 合并集合（仍用循环，避免多次创建临时set）/ 取平均心率的数据 -----
-        file_id = set()
-        source_type = set()
-        heart_rates = []
-        durations = []
-        for r in rows:
-            file_id.update(r.get("file_id", []))
-            source_type.update(r.get("source_type", []))
-            if r.get("avg_heart_rate") is not None:
-                heart_rates.append(r.get("avg_heart_rate"))
-                durations.append(r.get("duration_seconds"))
-
-        # ----- 构造返回字典 -----
-        total_duration = round(total_duration, 2)
-
-        merged = {
-            "session_id": first["session_id"],
-            "file_id": list(file_id),
-            "source_type": list(source_type),
-            "window_type": RawSegmentWindowTypeEnum.POOL_LENGTH.value,
-            "segment_type": SegmentTypeEnum.BASIC.value,
-            "start_time": first.get("start_time"),
-            "end_time": last.get("end_time"),
-            "record_date": first.get("record_date"),
-            "segment_number": first.get("segment_number"),
-            "swim_style": swim_style,
-            "distance_meters": merged_distance,
-            "duration_seconds": total_duration,
-            "avg_pace_seconds_per_100m": get_avg_pace_per_100m(total_duration, merged_distance) or 0,
-            "avg_swolf": avg_swolf,
-            "avg_heart_rate": None,
-            "max_heart_rate": max_heart_rate,
-            "min_heart_rate": min_heart_rate,
-            "calories_burned": calories_burned,
-            "stroke_rate": get_avg_stroke_rate(stroke_count, total_duration) or 0,
-            "stroke_count": stroke_count,
-            "water_temperature_c": water_temperature_c,
-        }
-
-        if heart_rates and durations:
-            merged["avg_heart_rate"] = get_weighted_avg_heart_rate(heart_rates, durations)
-
-        return merged
+        return combine_segment_rows(rows)
 
     def _insert_segments(self, db_session, segments: list[dict]) -> None:
         stmt = get_upsert_stmt(db_session, segments, RawDataSwimSegment)

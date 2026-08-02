@@ -575,14 +575,19 @@ class FactSwimSegmentAutoTransformer:
         df = df.sort_values("start_time", kind="stable").reset_index(drop=True)
 
         # 使用累积和分组方式：
-        #   空闲分段 = 分割点；is_idle.cumsum() 自然形成分组窗口
-        #   “空闲”分段的group_id=相邻游进分段（向左）的 group_id
+        #  空闲分段 = 分割点；is_idle.cumsum() 自然形成分组窗口
+        #  “空闲”分段的group_id=相邻游进分段（向左）的 group_id
+        #  首空闲分段 group_id = 0，而尾空闲分段 group_id = -1
         is_idle = df["segment_type"] == self._IDLE_TYPE
         raw_group = is_idle.shift(1, fill_value=False)
         if is_idle[0]:
             df["group_id"] = raw_group.cumsum()
         else:
             df["group_id"] = raw_group.cumsum() + 1
+
+        last_idle_index = is_idle.index[-1]
+        if is_idle[last_idle_index]:
+            df.loc[last_idle_index, "group_id"] = -1
 
         # 重新编号（所有类型连续）
         df["segment_number"] = range(1, len(df) + 1)

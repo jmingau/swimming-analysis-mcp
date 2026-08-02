@@ -1350,7 +1350,7 @@ def _fix_anomaly_split_merge(swim_session: dict, swim_segment: list[dict],
     if merge_groups := _find_best_merge_candidates(session_data, swim_segment):
         segment_rows = swim_segment.copy()
         for group in merge_groups:
-            merged_row = _combine_segment_rows([segment_rows[i] for i in group])
+            merged_row = combine_segment_rows([segment_rows[i] for i in group])
             # 合并行替换组合的首行，再删除组合之后的行
             for i in group[-1:]:
                 del segment_rows[i]
@@ -1427,7 +1427,7 @@ def _find_best_merge_candidates(swim_session: dict, swim_segment: list[dict]) ->
     return [(min_idx, next_idx)]
 
 
-def _combine_segment_rows(rows: list[dict]) -> dict:
+def combine_segment_rows(rows: list[dict]) -> dict:
     """
     合并多个分段数据行，计算合并后的指标。
     距离不变，SWOLF直接加，时间直接加，平均心率加权加，划频要重算。
@@ -1444,17 +1444,17 @@ def _combine_segment_rows(rows: list[dict]) -> dict:
 
     # ----- 简单求和 -----
     total_duration = sum(r.get("duration_seconds") or 0 for r in rows)
-    avg_swolf      = sum(r.get("avg_swolf") or 0 for r in rows)
     calories_burned= sum(r.get("calories_burned") or 0 for r in rows)
     stroke_count   = sum(r.get("stroke_count") or 0 for r in rows)
+    avg_swolf = round(total_duration+stroke_count)
 
     # ----- 极值 -----
     max_heart_rate = max(
-        (r["max_heart_rate"] for r in rows if "max_heart_rate" in r),
+        (r["max_heart_rate"] for r in rows if r.get("max_heart_rate") is not None),
         default=None
     )
     min_heart_rate = min(
-        (r["min_heart_rate"] for r in rows if "min_heart_rate" in r),
+        (r["min_heart_rate"] for r in rows if r.get("min_heart_rate") is not None),
         default=None
     )
 
@@ -1694,7 +1694,7 @@ def _fix_anomaly_rest_time_wrong(swim_session: dict, swim_segment: list[dict],
         for index_group in indexes:   
             merged_indexes.update(index_group)
             rows = poollength_seg_df.loc[index_group].to_dict(orient='records')
-            merged_segments.append(_combine_segment_rows(rows))
+            merged_segments.append(combine_segment_rows(rows))
         segemtn_fixed_status.append(True)
     # 重新组合池长分段，并重新排序
     segments = swim_segment.copy()
@@ -1990,6 +1990,7 @@ def _validate_anomaly_rest_time(swim_session: Dict[str, Any],
                     poollength_seg_df.loc[first_idle_idx, 'start_time'] = end_time
                     poollength_seg_df.loc[first_idle_idx, 'stroke_count'] = first_stroke_count
                     poollength_seg_df.loc[first_idle_idx, 'duration_seconds'] = tail_seconds
+                    poollength_seg_df.loc[first_idle_idx, 'avg_swolf'] = round(first_stroke_count + tail_seconds)
                     # 合并池长分段，并重置排序
                     poollength_seg_df = pd.concat([new_first_idle_row.to_frame().T, poollength_seg_df])
                     poollength_seg_df = poollength_seg_df.sort_values(by=['start_time']).reset_index(drop=True)
@@ -2073,13 +2074,13 @@ def _validate_anomaly_rest_time(swim_session: Dict[str, Any],
                         mid_stroke_count = 0
                     poollength_seg_df.loc[mid_idx, 'stroke_count'] = mid_stroke_count
                     poollength_seg_df.loc[mid_idx, 'avg_swolf'] = round(mid_stroke_count + middle_seconds)
+                    # 把空闲分段更改为基本分段，防止多拆单圈距离异常时，只一个单圈分拆的情况处理修正
+                    poollength_seg_df.loc[mid_idx, 'segment_type'] = SegmentTypeEnum.BASIC.value
                     index_groups = [mid_idx, merge_idx]
                     # 安全起见，只有不存在多拆单圈错误，或者存在多拆单圈错误但已修复时才允许合并
                     # 否则，给出组合信息，等待人工处理
-                    can_do_merge = (RawParseAnomalyFlags.SPLIT_MERGE.value not in anomaly_flags or
-                                    (RawParseAnomalyFlags.SPLIT_MERGE.value in anomaly_fixed_status and
-                                        anomaly_fixed_status[RawParseAnomalyFlags.SPLIT_MERGE.value].get('segment', False)))
-                    need_human_merge = not can_do_merge
+                    # 但由于检查先于修复工作，所以只要存在多拆单圈错误，就需要人工处理，不存在判断是否已修正
+                    need_human_merge = (RawParseAnomalyFlags.SPLIT_MERGE.value in anomaly_flags)
                 adjust_info['merge_groups'].append({'position':'middle', 'index_groups':index_groups, 
                                                     'need_human_merge':need_human_merge})
                 adjust_info['total_adjust_seconds'] += float(middle_seconds)
@@ -2103,81 +2104,3 @@ def _validate_anomaly_rest_time(swim_session: Dict[str, Any],
         return session_data, segments_data
     
     return swim_session, swim_segments 
-
-
-def _split_and_count_event_strokes(event_df: pd.DataFrame, 
-                                   split_on: str = RawEventTypeEnum.TURN.value) -> pd.DataFrame:
-    """
-    将游泳事件按指定拆分点切分窗口，统计每个窗口内的 stroke 次数，
-    并将分割点上的字段（重命名为 duration_seconds, swim_style, total_lengths, distance_meters）
-    关联到前一个窗口。
-
-    参数:
-        event_df: 事件数据 pd.DataFrame，需含 event_name, event_type, event_timestamp
-            以及 prev_pool_length_duration_seconds, prev_pool_length_style, total_lengths, distance_meters
-        split_on: 用作拆分点的事件类型，如 'turn' 或 'stylechange'
-
-    返回:
-        DataFrame，包含列：
-            start_time, end_time, stroke_count,
-            duration_seconds, swim_style, total_lengths, distance_meters
-    """
-    # 1. 筛选游泳事件，转换时间戳并排序
-    swimming = (
-        event_df[event_df['event_name'] == RawEventNameEnum.SWIMMING.value]
-        .copy()
-        .assign(event_timestamp=pd.to_datetime(event_df['event_timestamp']))
-        .sort_values('event_timestamp')
-        .reset_index(drop=True)
-    )
-    if swimming.empty:
-        cols = ['start_time', 'end_time', 'stroke_count',
-                'duration_seconds', 'swim_style', 'total_lengths', 'distance_meters']
-        return pd.DataFrame(columns=cols)
-
-    # 2. 标记分割点
-    is_split = swimming['event_type'] == split_on
-
-    # 3. 为非分割点记录分配窗口 ID
-    #    窗口 ID = 该记录之前（包括自身）的分割点数量
-    #    分割点本身不参与窗口，所以窗口 ID 对分割点无意义
-    window_id = is_split.cumsum()
-    non_split = swimming[~is_split].copy()
-    non_split['window_id'] = window_id[~is_split]
-
-    # 4. 聚合非分割点记录：统计 stroke_count，获取起止时间
-    stats = (
-        non_split.groupby('window_id', sort=False)
-        .agg(
-            start_time=('event_timestamp', 'first'),
-            end_time=('event_timestamp', 'last'),
-            stroke_count=('event_type', lambda x: (x == 'stroke').sum())
-        )
-        .reset_index()
-    )
-
-    # 5. 提取分割点记录，并关联到前一个窗口
-    splits = swimming[is_split].copy()
-    if not splits.empty:
-        # 分割点按顺序编号，第 i 个分割点对应窗口 i（因为第一个分割点之前是窗口0）
-        splits['split_order'] = range(len(splits))
-        split_fields = (
-            splits.groupby('split_order', sort=False)
-            .agg(
-                duration_seconds=('prev_pool_length_duration_seconds', 'first'),
-                swim_style=('prev_pool_length_style', 'first'),
-                total_lengths=('total_lengths', 'first'),
-                distance_meters=('distance_meters', 'first')
-            )
-            .reset_index()
-            .rename(columns={'split_order': 'window_id'})
-        )
-        # 左连接：窗口可能没有对应的分割点（最后一个窗口）
-        result = stats.merge(split_fields, on='window_id', how='left')
-    else:
-        result = stats.copy()
-        for col in ['duration_seconds', 'swim_style', 'total_lengths', 'distance_meters']:
-            result[col] = None
-
-    result.drop(columns='window_id', inplace=True)
-    return result
