@@ -46,7 +46,7 @@ logger = setup_logger(__name__)
 @click.option("-c", "--cron", is_flag=True, help="If is cron job")
 @click.option(
     "-t","--tables",
-    type=click.Choice(["swim_training", "swim_segment", "swim_heart_rate_zone"]),
+    type=click.Choice(AutoELTService.TRANSFORM_TABLE_CHOICES),
     help="Which tables to process, default is all tables",
     multiple=True
 )

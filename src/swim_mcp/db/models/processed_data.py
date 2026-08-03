@@ -5,7 +5,7 @@ Contains dimension and fact tables for the processed_data schema
 from sqlalchemy import (
     Column, String, Integer, Float, Date, DateTime, Boolean, 
     SmallInteger, CheckConstraint, UniqueConstraint, JSON,
-    Index, Enum as SQLEnum, CHAR
+    Index, Enum as SQLEnum, CHAR, BigInteger
 )
 from .base import ProcessedData
 from ..enums import (
@@ -307,6 +307,42 @@ class DimTrainingSchedule(ProcessedData):
                         onupdate=datetime.now, comment='更新时间')
 
 
+class FactSwimSample(ProcessedData):
+    # 原始文件的时间序列数据表(采样点数据)
+    __tablename__ = 'fact_swim_sample'
+    __table_args__ = (
+        Index('fact_swim_sample_session_id', 'training_record_id'),
+    )
+    
+    sample_id = Column(BigInteger().with_variant(Integer(), "sqlite"), primary_key=True, autoincrement=True, comment='采样点ID')
+    training_record_id = Column(CHAR(14), nullable=False, comment='训练记录ID')
+    sample_timestamp = Column(DateTime, nullable=False, comment='采样时间点')
+    heart_rate_bpm = Column(SmallInteger, comment="心率,单位BPM")
+    avg_pace_seconds_per_100m = Column(Float, comment='采样点配速,单位秒/100米')
+    water_temperature_c = Column(SmallInteger, comment="水温（摄氏度)")
+    distance_meters = Column(SmallInteger, comment='采样点距离,单位米')
+    created_at = Column(DateTime, default=datetime.now, comment='创建时间')
+
+
+class FactSwimEvent(ProcessedData):
+    # 原始文件的时间序列数据表(事件数据)
+    __tablename__ = 'fact_swim_event'
+    __table_args__ = (
+        Index('fact_swim_event_session_id', 'training_record_id'),
+    )
+    
+    event_id = Column(BigInteger().with_variant(Integer(), "sqlite"), primary_key=True, autoincrement=True, comment='事件ID')
+    training_record_id = Column(CHAR(14), nullable=False, comment='训练记录ID')
+    event_timestamp = Column(DateTime, nullable=False, comment='采样时间点')
+    event_name = Column(String(50), comment="事件名称: lap/swimming/pause")
+    event_type = Column(String(50), comment='事件类型: start/turn/stroke/stop')
+    prev_pool_length_duration_seconds = Column(Float, comment="上一个泳池长度的持续时间")
+    prev_pool_length_style = Column(String(50), comment="上一个泳池长度的泳姿")
+    total_lengths = Column(SmallInteger, comment='总泳圈数')
+    distance_meters = Column(SmallInteger, comment='采样点距离,单位米')
+    created_at = Column(DateTime, default=datetime.now, comment='创建时间')
+
+
 __all__ = [
     # Dimension tables
     'DimDate',
@@ -320,4 +356,6 @@ __all__ = [
     'FactSwimTraining',
     'FactSwimSegment',
     'FactHeartRateZone',
+    'FactSwimSample',
+    'FactSwimEvent',
 ]

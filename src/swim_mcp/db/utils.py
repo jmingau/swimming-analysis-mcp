@@ -6,6 +6,7 @@ src/swim_mcp/db/utils.py
 from datetime import date, timedelta
 from typing import List, Dict, Any, Generator, Literal, Optional
 from sqlalchemy.orm import Session
+from sqlalchemy import select, func
 from .models.base import Base
 from .models.processed_data import DimDate
 
@@ -138,6 +139,16 @@ def populate_date_dimension(
         total_rows += result.rowcount if result.rowcount >= 0 else len(chunk)
     
     return total_rows
+
+
+def get_latest_date_dimension_date(session: Session) -> date:
+    """
+    Return the latest date in the date dimension.
+    """
+    max_date = session.scalar(
+                    select(func.max(DimDate.full_date))
+                )
+    return max_date
 
 
 def get_extra_filters(filter_expr: list[tuple[str, str, Any]],

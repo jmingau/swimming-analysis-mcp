@@ -5,7 +5,6 @@ ETL 模块
 from datetime import datetime
 from dataclasses import dataclass
 from typing import Any
-import math
 from sqlalchemy.orm import Session
 from sqlalchemy import select, insert
 from ..db.models.base import ProcessedData
@@ -25,28 +24,6 @@ from .llm import SwimSegmentParser
 import re, os
 import numpy as np
 import pandas as pd
-
-
-def _to_python_scalar(value):
-    """
-    将 numpy / pandas 标量转换为标准 Python 类型（int / float / None / datetime）。
-    ELT 使用 pandas 处理数据时，数值列会被转为 numpy 类型，写入数据库前必须还原。
-    """
-    if value is None:
-        return None
-    if isinstance(value, (np.integer,)):
-        return int(value)
-    if isinstance(value, (np.floating,)):
-        f = float(value)
-        return f if not np.isnan(f) else None
-    if isinstance(value, (np.bool_,)):
-        return bool(value)
-    # pandas 将 None 列提升为 float64 后出现 NaN（可能为 python float）
-    if isinstance(value, float) and math.isnan(value):
-        return None
-    if isinstance(value, pd.Timestamp):
-        return value.to_pydatetime()
-    return value
 
 
 # ----------
@@ -625,6 +602,48 @@ class FactHeartRateZoneAutoTransformer:
                 "heart_rate_zone_type": z.get("zone_name"),
                 "zone_time_percentage": z.get("zone_percentage"),
                 "zone_cumulative_time_seconds": z.get("zone_seconds"),
+            })
+        return facts
+
+
+class FactSwimSampleAutoTransformer:
+    """
+    采样点事实表转换器（自动解析数据流）
+    raw_data_swim_sample → fact_swim_sample（直接提取转换）
+    """
+
+    def extract(self, sample_rows: list, session_id: str) -> list:
+        facts = []
+        for s in sample_rows:
+            facts.append({
+                "training_record_id": session_id,
+                "sample_timestamp": s.get("sample_timestamp"),
+                "heart_rate_bpm": s.get("heart_rate_bpm"),
+                "avg_pace_seconds_per_100m": s.get("avg_pace_seconds_per_100m"),
+                "water_temperature_c": s.get("water_temperature_c"),
+                "distance_meters": s.get("distance_meters"),
+            })
+        return facts
+
+
+class FactSwimEventAutoTransformer:
+    """
+    事件事实表转换器（自动解析数据流）
+    raw_data_swim_event → fact_swim_event（直接提取转换）
+    """
+
+    def extract(self, event_rows: list, session_id: str) -> list:
+        facts = []
+        for e in event_rows:
+            facts.append({
+                "training_record_id": session_id,
+                "event_timestamp": e.get("event_timestamp"),
+                "event_name": e.get("event_name"),
+                "event_type": e.get("event_type"),
+                "prev_pool_length_duration_seconds": e.get("prev_pool_length_duration_seconds"),
+                "prev_pool_length_style": e.get("prev_pool_length_style"),
+                "total_lengths": e.get("total_lengths"),
+                "distance_meters": e.get("distance_meters"),
             })
         return facts
 
