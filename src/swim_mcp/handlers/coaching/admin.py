@@ -442,3 +442,120 @@ async def get_training_plans(
         response.message, response.error_id = safe_error(logger, "get_training_plans failed", "查询失败") 
     
     return response
+
+
+# ---------------------------------------------------------------------------
+# 训练安排管理
+# ---------------------------------------------------------------------------
+
+@tool
+async def get_training_schedule(
+    ctx: Context,
+    plan_name: str = "",
+    date: str = "",
+    plan_week: int = 0,
+) -> CoachingResponse:
+    """
+    查询训练计划安排。
+
+    Args:
+        plan_name: 计划名称（精确匹配），与 date 至少有一个必填
+        date: 日期，格式 YYYY-MM-DD 或日期范围 YYYY-MM-DD~YYYY-MM-DD
+        plan_week: 计划的第几周（可选）
+
+    Returns:
+        CoachingResponse.data: list[dict]，每条包含 schedule_number / plan_name / schedule_date /
+                               schedule_week / schedule_content / schedule_status
+    """
+    response = CoachingResponse(success=True, data=None, message="")
+
+    filters = []
+    if plan_name:
+        filters.append(("training_plan_name", "=", plan_name))
+    if date:
+        if '~' in date:
+            start_date, end_date = date.split('~')
+            #start_date = to_datetime(start_date).date()
+            #end_date = to_datetime(end_date).date()
+            filters.append(("full_date", ">=", start_date))
+            filters.append(("full_date", "<=", end_date))
+        else:
+            #date = to_datetime(date).date()
+            filters.append(("full_date", "=", date))
+    if not filters:
+        response.success = False
+        response.message = "plan_name 和 date 至少有一个必填"
+        return response
+    
+    if plan_week > 0:
+        filters.append(("plan_week", "=", plan_week))
+
+    try:
+        dim_service = get_dim_service(ctx.lifespan_context.db, "training_schedule")
+        response.data = dim_service.read(filters)
+        response.message = f"共查询到 {len(response.data)} 条安排"
+    except Exception:
+        response.success = False
+        response.message, response.error_id = safe_error(
+            logger, "get_training_schedule", "查询失败")
+    return response
+
+
+@tool(tags={"admin", "write"})
+async def add_training_schedule(
+    ctx: Context,
+    plan_name: str,
+    date: str,
+    plan_week: int,
+    content: str,
+) -> CoachingResponse:
+    """
+    添加训练计划安排。
+
+    Args:
+        plan_name: 计划名称（必须已存在）
+        date: 日期，格式 YYYY-MM-DD
+        plan_week: 计划的第几周
+        content: 安排内容（自然语言描述）
+    """
+    response = CoachingResponse(success=True, data=None, message="")
+    try:
+        dim_service = get_dim_service(ctx.lifespan_context.db, "training_schedule")
+        ok, msg = dim_service.add_schedule(plan_name, date, plan_week, content)
+        response.success = ok
+        response.message = msg
+    except Exception:
+        response.success = False
+        response.message, response.error_id = safe_error(
+            logger, "add_training_schedule", "操作失败")
+    return response
+
+
+@tool(tags={"admin", "write"})
+async def update_training_schedule(
+    ctx: Context,
+    plan_name: str,
+    date: str,
+    content: str = "",
+    status: str = "",
+) -> CoachingResponse:
+    """
+    更新已有训练计划安排。
+
+    Args:
+        plan_name: 计划名称
+        date: 日期，格式 YYYY-MM-DD
+        content: 新的安排内容（为空则不更新）
+        status: 新的状态（为空则不更新），可选：已安排 / 已完成 / 已取消
+    """
+    response = CoachingResponse(success=True, data=None, message="")
+    try:
+        dim_service = get_dim_service(ctx.lifespan_context.db, "training_schedule")
+        ok, msg = dim_service.update_schedule(plan_name, date, content, status)
+        response.success = ok
+        response.message = msg
+    except Exception:
+        response.success = False
+        response.message, response.error_id = safe_error(
+            logger, "update_training_schedule", "操作失败")
+    return response

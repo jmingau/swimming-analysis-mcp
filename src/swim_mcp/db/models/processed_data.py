@@ -11,7 +11,7 @@ from .base import ProcessedData
 from ..enums import (
     SeasonEnum, DifficultyEnum, PoolLengthEnum, SegmentTypeEnum,
     HeartZoneEnum, IntensityEnum, PurposeEnum, ActivityCategoryEnum,
-    TrainPlanStatuEnum, RawDataSourceEnum
+    TrainPlanStatuEnum, RawDataSourceEnum, ScheduleStatusEnum
 )
 from datetime import date, datetime
 
@@ -284,6 +284,29 @@ class FactHeartRateZone(ProcessedData):
     created_at = Column(DateTime, default=datetime.now, comment='创建时间')
 
 
+class DimTrainingSchedule(ProcessedData):
+    """训练安排维度表"""
+    __tablename__ = 'dim_training_schedule'
+    __table_args__ = (
+        UniqueConstraint('plan_id', 'date_id', name='uq_schedule_plan_date'),
+    )
+
+    schedule_id = Column(Integer, primary_key=True, autoincrement=True, comment='安排ID')
+    plan_id = Column(Integer, nullable=False, comment='关联训练计划维度表')
+    date_id = Column(Integer, nullable=False, comment='关联日期维度表')
+    plan_week = Column(Integer, comment='计划的第几周')
+    content = Column(String(2500), comment='安排内容（自然语言描述）')
+    status = Column(
+        SQLEnum(ScheduleStatusEnum, native_enum=True,
+                values_callable=lambda e: [m.value for m in e]),
+        default=ScheduleStatusEnum.SCHEDULED,
+        comment=f"执行状态,可选：{[e.value for e in ScheduleStatusEnum]}"
+    )
+    created_at = Column(DateTime, default=datetime.now, comment='创建时间')
+    updated_at = Column(DateTime, default=datetime.now,
+                        onupdate=datetime.now, comment='更新时间')
+
+
 __all__ = [
     # Dimension tables
     'DimDate',
@@ -292,6 +315,7 @@ __all__ = [
     'DimTrainingTypes',
     'DimTrainingPlans',
     'DimHeartRateZones',
+    'DimTrainingSchedule',
     # Fact tables
     'FactSwimTraining',
     'FactSwimSegment',

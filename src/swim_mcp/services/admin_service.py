@@ -4,17 +4,21 @@ services/admin_service.py
 维度数据管理服务（CURD）
 """
 
-from sqlalchemy import select, insert, update
+from sqlalchemy import select, insert, update, and_
 from ..db.engine import DatabaseManager
 from ..db.models.processed_data import (
     DimSwimCombinations,
     DimTrainingTypes,
-    DimTrainingPlans
+    DimTrainingPlans,
+    DimTrainingSchedule,
+    DimDate,
 )
+from ..db.enums import ScheduleStatusEnum
 from ..db.models import ProcessedData
 from ..db.utils import get_extra_filters
 from typing import Any
 from enum import Enum
+from datetime import date as date_type
 
 
 class AdminService:
@@ -243,6 +247,142 @@ class SwimTrainPlanService(AdminService):
         return result
     
 
+class TrainingScheduleService(AdminService):
+    """管理训练安排数据"""
+    def _get_db_model(self) -> ProcessedData:
+        return DimTrainingSchedule
+
+    def _excluded_return_columns(self) -> list[str]:
+        return ["schedule_id", "created_at", "updated_at"]
+
+    def read(self, filters: list[tuple[str, str, Any]]) -> list[dict]:
+        """
+        读取维度数据
+        """
+        conditions = self._get_filter(filters)
+        stmt = (
+            select(
+                DimTrainingSchedule.schedule_id.label("schedule_number"),
+                DimTrainingPlans.training_plan_name.label("plan_name"),
+                DimDate.full_date.label("schedule_date"),
+                DimTrainingSchedule.plan_week.label("schedule_week"),
+                DimTrainingSchedule.content.label("schedule_content"),
+                DimTrainingSchedule.status.label("schedule_status"),
+            )
+            .join(DimTrainingPlans,
+                    DimTrainingSchedule.plan_id == DimTrainingPlans.training_plan_id)
+            .join(DimDate,
+                    DimTrainingSchedule.date_id == DimDate.date_id)
+            .where(and_(*conditions) if conditions else True)
+            .order_by(DimDate.full_date.asc())
+        )
+        result = []
+        with self._db_manager.read_session() as session:
+            for row in session.execute(stmt).mappings():
+                result.append({k: (v.value if isinstance(v, Enum) else v) for k,v in row.items()})
+        return result
+
+    def _get_filter(self, filter_expr):
+        """获取过滤条件"""
+        filters = []
+        mapping = {
+            "training_plan_name": DimTrainingPlans,
+            "full_date": DimDate,
+            "plan_week": self._db_model,
+        }
+        for fd in filter_expr:
+            if fd[0] in mapping:
+                filters.append(
+                    mapping[fd[0]].__table__.columns[fd[0]].op(fd[1])(fd[2])
+                )
+            
+        return filters
+
+    def add_schedule(
+        self, plan_name: str, date_str: str, plan_week: int, content: str
+    ) -> tuple[bool, str]:
+        """添加训练安排。返回 (success, message)。"""
+        with self._db_manager.write_session() as session:
+            plan = session.scalar(
+                select(DimTrainingPlans.training_plan_id)
+                .where(DimTrainingPlans.training_plan_name == plan_name)
+            )
+            if not plan:
+                return False, f"未找到计划: {plan_name}"
+
+            d = date_type.fromisoformat(date_str)
+            date_row = session.scalar(
+                select(DimDate.date_id).where(DimDate.full_date == d)
+            )
+            if not date_row:
+                return False, f"日期不存在: {date_str}"
+
+            existing = session.scalar(
+                select(DimTrainingSchedule.schedule_id)
+                .where(
+                    DimTrainingSchedule.plan_id == plan,
+                    DimTrainingSchedule.date_id == date_row,
+                )
+            )
+            if existing:
+                return False, f"该日期已有安排: {plan_name} {date_str}"
+
+            session.execute(
+                insert(DimTrainingSchedule)
+                .values(plan_id=plan, date_id=date_row,
+                        plan_week=plan_week, content=content)
+            )
+            return True, f"已添加安排: {plan_name} {date_str}"
+
+    def update_schedule(
+        self, plan_name: str, date_str: str, content: str = "", status: str = ""
+    ) -> tuple[bool, str]:
+        """更新训练安排。返回 (success, message)。"""
+        if not content and not status:
+            return False, "content 和 status 至少有一个需要更新"
+
+        with self._db_manager.write_session() as session:
+            plan = session.scalar(
+                select(DimTrainingPlans.training_plan_id)
+                .where(DimTrainingPlans.training_plan_name == plan_name)
+            )
+            if not plan:
+                return False, f"未找到计划: {plan_name}"
+
+            d = date_type.fromisoformat(date_str)
+            date_row = session.scalar(
+                select(DimDate.date_id).where(DimDate.full_date == d)
+            )
+            if not date_row:
+                return False, f"日期不存在: {date_str}"
+
+            schedule = session.scalar(
+                select(DimTrainingSchedule)
+                .where(
+                    DimTrainingSchedule.plan_id == plan,
+                    DimTrainingSchedule.date_id == date_row,
+                )
+            )
+            if not schedule:
+                return False, f"未找到安排: {plan_name} {date_str}"
+
+            values = {}
+            if content:
+                values["content"] = content
+            if status:
+                valid_statuses = [e.value for e in ScheduleStatusEnum]
+                if status not in valid_statuses:
+                    return False, f"无效状态: {status}，可选: {valid_statuses}"
+                values["status"] = status
+
+            session.execute(
+                update(DimTrainingSchedule)
+                .where(DimTrainingSchedule.schedule_id == schedule.schedule_id)
+                .values(**values)
+            )
+            return True, f"已更新安排: {plan_name} {date_str}"
+
+
 def get_dim_service(db_manager: DatabaseManager, dim_table: str) -> AdminService:
     """
     获取维度数据服务
@@ -250,7 +390,8 @@ def get_dim_service(db_manager: DatabaseManager, dim_table: str) -> AdminService
     dim_table_mapping = {
         "swim_combinations": SwimCombinationsService,
         "swim_train_type": SwimTrainTypeService,
-        "swim_train_plan": SwimTrainPlanService
+        "swim_train_plan": SwimTrainPlanService,
+        "training_schedule": TrainingScheduleService,
     }
     if dim_table not in dim_table_mapping:
         raise ValueError(f"Invalid dimension table: {dim_table}")

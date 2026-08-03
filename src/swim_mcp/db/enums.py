@@ -184,6 +184,13 @@ class TrainPlanStatuEnum(str, enum.Enum):
     CLOSED = '结束'
 
 
+class ScheduleStatusEnum(str, enum.Enum):
+    """训练安排执行状态"""
+    SCHEDULED = '已安排'
+    COMPLETED = '已完成'
+    CANCELLED = '已取消'
+
+
 # ============================================
 # Analysis Data Schema Enums
 # ============================================
