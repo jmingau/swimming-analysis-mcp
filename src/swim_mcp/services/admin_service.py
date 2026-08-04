@@ -298,41 +298,86 @@ class TrainingScheduleService(AdminService):
             
         return filters
 
-    def add_schedule(
-        self, plan_name: str, date_str: str, plan_week: int, content: str
-    ) -> tuple[bool, str]:
-        """添加训练安排。返回 (success, message)。"""
+    def get_add_list(self, plan_name: str, schedules: list[dict]) -> tuple[list[dict], str]:
+        """
+        获取添加列表，可直接调用create完成写入
+
+        Args:
+        plan_name: 计划名称（必须已存在）
+        schedules: 安排列表，每条包含：
+            - date: 日期，格式 YYYY-MM-DD
+            - plan_week: 该日期属于计划的第几周
+            - content: 安排内容（自然语言描述）
+            - status: 状态（可选），默认为已安排
+        """
+        required_fields = {"date", "plan_week", "content"}
+        msgs = []
+        add_list = []
+        normalized_schedules = {}
+        valid_statuses = [e.value for e in ScheduleStatusEnum]
         with self._db_manager.write_session() as session:
             plan = session.scalar(
                 select(DimTrainingPlans.training_plan_id)
                 .where(DimTrainingPlans.training_plan_name == plan_name)
             )
             if not plan:
-                return False, f"未找到计划: {plan_name}"
+                return add_list, f"未找到计划: {plan_name}"
 
-            d = date_type.fromisoformat(date_str)
-            date_row = session.scalar(
-                select(DimDate.date_id).where(DimDate.full_date == d)
+            schedule_dates = []
+            for i, schedule in enumerate(schedules, start=1):
+                keys = set(schedule.keys())
+                diff = required_fields - keys
+                if diff:
+                    msgs.append(f"第{i}个安排缺少字段: {','.join(diff)}")
+                else:
+                    if 'status' in schedule and schedule['status'] not in valid_statuses:
+                            msgs.append(f"第{i}个安排存在无效状态: {schedule['status']}，可选: {valid_statuses}")
+                            continue
+                    schedule["date"] = date_type.fromisoformat(schedule["date"])
+                    normalized_schedules[schedule["date"]] = {k:v for k, v in schedule.items()
+                                                               if k in ("plan_week", "content", "status")}
+                    schedule_dates.append(schedule["date"])
+    
+            if not schedule_dates:
+                return add_list, "；".join(msgs) if msgs else "没有任何可添加的安排"
+
+            # 查询日期是否存在
+            existing_dates = session.execute(
+                select(DimDate.full_date, DimDate.date_id)
+                .where(DimDate.full_date.in_(schedule_dates))
             )
-            if not date_row:
-                return False, f"日期不存在: {date_str}"
+            existing_date_items = {did: d for d, did in existing_dates}
+            not_existing_dates = [d for d in schedule_dates if d not in existing_date_items.values()]
+            if not_existing_dates:
+                msgs.append(f"日期不存在: {','.join(not_existing_dates)}")
 
-            existing = session.scalar(
-                select(DimTrainingSchedule.schedule_id)
+            # 查询存在日期的计划安排是否已存在
+            existing_date_ids = set(existing_date_items.keys())
+            existing_schedules = session.scalars(
+                select(DimTrainingSchedule.date_id)
                 .where(
                     DimTrainingSchedule.plan_id == plan,
-                    DimTrainingSchedule.date_id == date_row,
+                    DimTrainingSchedule.date_id.in_(existing_date_ids)
                 )
-            )
-            if existing:
-                return False, f"该日期已有安排: {plan_name} {date_str}"
+            ).all()
+            if existing_schedules:
+                msgs.append(f"该日期已有安排: {plan_name} {','.join([str(existing_date_items[did]) 
+                                                              for did in existing_schedules])}")
+        
+            not_existing_schedule_dates = set(existing_date_ids) - set(existing_schedules)
+            if not_existing_schedule_dates:  
+                for did in not_existing_schedule_dates:
+                    schedule = normalized_schedules[existing_date_items[did]]
+                    add_list.append({
+                        'plan_id': plan,'date_id': did,
+                        'plan_week': schedule["plan_week"],
+                        'content': schedule["content"],
+                        'status': schedule.get("status") or ScheduleStatusEnum.SCHEDULED.value
+                    })
+            else:
+                msgs.append("没有任何可添加的安排")
 
-            session.execute(
-                insert(DimTrainingSchedule)
-                .values(plan_id=plan, date_id=date_row,
-                        plan_week=plan_week, content=content)
-            )
-            return True, f"已添加安排: {plan_name} {date_str}"
+        return add_list, "；".join(msgs) if msgs else ""
 
     def update_schedule(
         self, plan_name: str, date_str: str, content: str = "", status: str = ""

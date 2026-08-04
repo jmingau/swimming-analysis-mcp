@@ -7,7 +7,7 @@ handlers/coaching/admin.py
 
 from fastmcp.tools import tool
 from fastmcp import Context
-from swim_mcp.services.admin_service import get_dim_service
+from swim_mcp.services.admin_service import get_dim_service, TrainingScheduleService
 from swim_mcp.utils.elt import to_datetime
 from swim_mcp.utils.logger import setup_logger, safe_error
 from . import CoachingResponse
@@ -502,28 +502,36 @@ async def get_training_schedule(
 
 
 @tool(tags={"admin", "write"})
-async def add_training_schedule(
+async def add_training_schedules(
     ctx: Context,
     plan_name: str,
-    date: str,
-    plan_week: int,
-    content: str,
+    schedules: list[dict],
 ) -> CoachingResponse:
     """
-    添加训练计划安排。
+    批量添加训练计划安排（支持同一天或不同日期）。
 
     Args:
         plan_name: 计划名称（必须已存在）
-        date: 日期，格式 YYYY-MM-DD
-        plan_week: 计划的第几周
-        content: 安排内容（自然语言描述）
+        schedules: 安排列表，每条包含：
+            - date: 日期，格式 YYYY-MM-DD
+            - plan_week: 该日期属于计划的第几周
+            - content: 安排内容（自然语言描述）
+            - status: 状态（可选：已安排 / 已完成 / 已取消），默认为已安排
+
+    Returns:
+        success: bool
+        message: 成功/失败信息
+        data: 新增记录数
     """
     response = CoachingResponse(success=True, data=None, message="")
     try:
-        dim_service = get_dim_service(ctx.lifespan_context.db, "training_schedule")
-        ok, msg = dim_service.add_schedule(plan_name, date, plan_week, content)
-        response.success = ok
-        response.message = msg
+        dim_service: TrainingScheduleService = get_dim_service(ctx.lifespan_context.db, "training_schedule")
+        add_list, msg = dim_service.get_add_list(plan_name, schedules)
+        if add_list:
+            response.data = dim_service.create(add_list)
+        else:
+            response.success = False
+        response.message = msg or '操作成功'
     except Exception:
         response.success = False
         response.message, response.error_id = safe_error(
