@@ -231,112 +231,73 @@ class BaseELTService:
             session.execute(insert(FactHeartRateZone).values(clean))
 
     def _merge_fact_samples(
-        self, session, record_ids: list[str], new_samples: list[dict]
+        self, session, record_ids: list[str]
     ) -> None:
-        """按 (training_record_id, sample_timestamp) 匹配合并 Sample 数据。"""
-        if not new_samples:
+        """
+        批处理采样数据，直接从原始层批量写入。
+        """
+        if not record_ids:
             return
 
-        existing_rows = session.scalars(
-            select(FactSwimSample).where(
-                FactSwimSample.training_record_id.in_(record_ids)
-            )
-        ).all()
+        # 去重id
+        record_ids = set(record_ids)
+        stmt = select(FactSwimSample.training_record_id).where(
+            FactSwimSample.training_record_id.in_(record_ids)
+        ).group_by(FactSwimSample.training_record_id)
+        existing_rows = session.scalars(stmt).all()
+        if existing_rows:
+            record_ids -= set(existing_rows)
 
-        old_map: dict[tuple, dict] = {}
-        for e in existing_rows:
-            key = (e.training_record_id, e.sample_timestamp)
-            old_map[key] = e.to_dict(time_format=None)
+        if not record_ids:
+            return
 
-        new_map: dict[tuple, dict] = {}
-        for s in new_samples:
-            key = (s["training_record_id"], s["sample_timestamp"])
-            new_map[key] = s
-
-        all_keys = set(old_map.keys()) | set(new_map.keys())
-        update_list: list[dict] = []
-        insert_list: list[dict] = []
-        del_ids: list[int] = []
-
-        for key in all_keys:
-            if key in new_map and key in old_map:
-                row = new_map[key]
-                row["sample_id"] = old_map[key]["sample_id"]
-                update_list.append(row)
-            elif key in new_map:
-                insert_list.append(new_map[key])
-            elif key in old_map:
-                del_ids.append(old_map[key]["sample_id"])
-
-        if del_ids:
-            session.execute(
-                delete(FactSwimSample).where(
-                    FactSwimSample.sample_id.in_(del_ids)
-                )
-            )
-        if update_list:
-            session.execute(
-                get_upsert_stmt(session, update_list, FactSwimSample,
-                                ["sample_id"], "do_update")
-            )
-        if insert_list:
-            clean = [{k: v for k, v in r.items() if k != "sample_id"}
-                     for r in insert_list]
-            session.execute(insert(FactSwimSample).values(clean))
+        # 批查询再写入
+        transformer = FactSwimSampleAutoTransformer()
+        stmt = select(RawDataSwimSample).where(
+            RawDataSwimSample.session_id.in_(record_ids)
+        ).order_by(
+            RawDataSwimSample.session_id.asc(),
+            RawDataSwimSample.sample_id.asc()
+        )
+        stmt = stmt.execution_options(yield_per=1000)
+        for batch in session.scalars(stmt).partitions():
+            new_events = transformer.extract(batch)
+            session.execute(insert(FactSwimSample).values(new_events))
 
     def _merge_fact_events(
-        self, session, record_ids: list[str], new_events: list[dict]
+        self, session, record_ids: list[str]
     ) -> None:
-        """按 (training_record_id, event_timestamp) 匹配合并 Event 数据。"""
-        if not new_events:
+        """
+        批处理从原始数据层写入入到fact_swim_event表。如果某个记录已存在，则不做处理。
+        """
+        if not record_ids:
             return
 
-        existing_rows = session.scalars(
-            select(FactSwimEvent).where(
-                FactSwimEvent.training_record_id.in_(record_ids)
-            )
-        ).all()
+        # 去重id
+        record_ids = set(record_ids)
+        stmt = select(FactSwimEvent.training_record_id).where(
+            FactSwimEvent.training_record_id.in_(record_ids)
+        ).group_by(FactSwimEvent.training_record_id)
+        existing_rows = session.scalars(stmt).all()
+        if existing_rows:
+            record_ids -= set(existing_rows)
 
-        old_map: dict[tuple, dict] = {}
-        for e in existing_rows:
-            key = (e.training_record_id, e.event_timestamp)
-            old_map[key] = e.to_dict(time_format=None)
+        if not record_ids:
+            return
 
-        new_map: dict[tuple, dict] = {}
-        for e in new_events:
-            key = (e["training_record_id"], e["event_timestamp"])
-            new_map[key] = e
-
-        all_keys = set(old_map.keys()) | set(new_map.keys())
-        update_list: list[dict] = []
-        insert_list: list[dict] = []
-        del_ids: list[int] = []
-
-        for key in all_keys:
-            if key in new_map and key in old_map:
-                row = new_map[key]
-                row["event_id"] = old_map[key]["event_id"]
-                update_list.append(row)
-            elif key in new_map:
-                insert_list.append(new_map[key])
-            elif key in old_map:
-                del_ids.append(old_map[key]["event_id"])
-
-        if del_ids:
-            session.execute(
-                delete(FactSwimEvent).where(
-                    FactSwimEvent.event_id.in_(del_ids)
-                )
-            )
-        if update_list:
-            session.execute(
-                get_upsert_stmt(session, update_list, FactSwimEvent,
-                                ["event_id"], "do_update")
-            )
-        if insert_list:
-            clean = [{k: v for k, v in r.items() if k != "event_id"}
-                     for r in insert_list]
-            session.execute(insert(FactSwimEvent).values(clean))
+        # 批查询再写入
+        transformer = FactSwimEventAutoTransformer()
+        stmt = select(RawDataSwimEvent).where(
+            RawDataSwimEvent.session_id.in_(record_ids)
+        ).order_by(
+            RawDataSwimEvent.session_id.asc(),
+            RawDataSwimEvent.event_id.asc()
+        )
+        stmt = stmt.execution_options(yield_per=1000)
+        for batch in session.scalars(stmt).partitions():
+            new_events = transformer.extract(batch)
+            session.execute(insert(FactSwimEvent).values(new_events))
+        
 
     # ------------------------------------------------------------------
     # Shared insert
@@ -776,7 +737,7 @@ class AutoELTService(BaseELTService):
     # ------------------------------------------------------------------
 
     def load_auto_sessions(self, start_date: str, end_date: str,
-                           batch_size: int = 0,
+                           batch_size: int = 0, choices: list=[],
                            force: bool = False) -> Generator[list[dict], None, None]:
         """
         加载自动解析游泳会话，并预取分段与心率区间数据。
@@ -817,36 +778,27 @@ class AutoELTService(BaseELTService):
                 items = []
                 for s in batch:
                     s_dict = s.to_dict(time_format=None)
-                    window_type = (
-                        RawSegmentWindowTypeEnum.LAP
-                        if (s.stroke_count or 0) == 0
-                        else RawSegmentWindowTypeEnum.POOL_LENGTH
-                    )
-                    segs = session.scalars(
-                        select(RawDataSwimSegment).where(
-                            RawDataSwimSegment.session_id == s.session_id,
-                            RawDataSwimSegment.window_type == window_type.value,
+                    if not choices or 'swim_segment' in choices:
+                        window_type = (
+                            RawSegmentWindowTypeEnum.LAP
+                            if (s.stroke_count or 0) == 0
+                            else RawSegmentWindowTypeEnum.POOL_LENGTH
                         )
-                    ).all()
-                    zones = session.scalars(
-                        select(RawDataHeartRateZone).where(
-                            RawDataHeartRateZone.session_id == s.session_id,
-                        )
-                    ).all()
-                    samples = session.scalars(
-                        select(RawDataSwimSample).where(
-                            RawDataSwimSample.session_id == s.session_id,
-                        )
-                    ).all()
-                    events = session.scalars(
-                        select(RawDataSwimEvent).where(
-                            RawDataSwimEvent.session_id == s.session_id,
-                        )
-                    ).all()
-                    s_dict["_segments"] = [seg.to_dict(time_format=None) for seg in segs]
-                    s_dict["_zones"] = [z.to_dict(time_format=None) for z in zones]
-                    s_dict["_samples"] = [s.to_dict(time_format=None) for s in samples]
-                    s_dict["_events"] = [e.to_dict(time_format=None) for e in events]
+                        segs = session.scalars(
+                            select(RawDataSwimSegment).where(
+                                RawDataSwimSegment.session_id == s.session_id,
+                                RawDataSwimSegment.window_type == window_type.value,
+                            )
+                        ).all()
+                        s_dict["_segments"] = [seg.to_dict(time_format=None) for seg in segs]
+
+                    if not choices or 'swim_heart_rate_zone' in choices:
+                        zones = session.scalars(
+                            select(RawDataHeartRateZone).where(
+                                RawDataHeartRateZone.session_id == s.session_id,
+                            )
+                        ).all()
+                        s_dict["_zones"] = [z.to_dict(time_format=None) for z in zones]
                     items.append(s_dict)
                 yield items
 
@@ -860,7 +812,7 @@ class AutoELTService(BaseELTService):
             choices: 需要转换的表
         Returns:
             {"swim_training": [...], "swim_segment": [...], "swim_heart_rate_zone": [...],
-             "swim_sample": [...], "swim_event": [...]}
+            "swim_event": [session_id1,...], "swim_sample": [session_id1,...]}
         """
         result = {t: [] for t in AutoELTService.TRANSFORM_TABLE_CHOICES}
         effective = choices if choices else AutoELTService.TRANSFORM_TABLE_CHOICES
@@ -869,8 +821,6 @@ class AutoELTService(BaseELTService):
             training_transformer = FactSwimTrainingAutoTransformer(session)
             seg_transformer = FactSwimSegmentAutoTransformer()
             hr_transformer = FactHeartRateZoneAutoTransformer()
-            sample_transformer = FactSwimSampleAutoTransformer()
-            event_transformer = FactSwimEventAutoTransformer()
 
             for item in items:
                 if "swim_training" in effective:
@@ -881,12 +831,10 @@ class AutoELTService(BaseELTService):
                 if "swim_heart_rate_zone" in effective and item.get("_zones"):
                     result["swim_heart_rate_zone"] += hr_transformer.extract(
                         item["_zones"], item["session_id"])
-                if "swim_sample" in effective and item.get("_samples"):
-                    result["swim_sample"] += sample_transformer.extract(
-                        item["_samples"], item["session_id"])
-                if "swim_event" in effective and item.get("_events"):
-                    result["swim_event"] += event_transformer.extract(
-                        item["_events"], item["session_id"])
+                if "swim_event" in effective:
+                    result["swim_event"].append(item.get("session_id"))
+                if "swim_sample" in effective:
+                    result["swim_sample"].append(item.get("session_id"))
 
         return result
 
@@ -964,19 +912,17 @@ class AutoELTService(BaseELTService):
                 self._merge_fact_hr_zones(session, record_ids, hr_data)
                 result.processed = len(record_ids)
 
-            sample_data = fact_data[4]
-            if sample_data:
-                if record_ids is None:
-                    record_ids = set(map(itemgetter("training_record_id"), sample_data))
-                self._merge_fact_samples(session, record_ids, sample_data)
-                result.processed = len(record_ids)
+        event_data = fact_data[3]
+        if event_data:
+            with self._db_manager.write_session() as session:
+                self._merge_fact_events(session, event_data)
+                result.processed = len(event_data)
 
-            event_data = fact_data[3]
-            if event_data:
-                if record_ids is None:
-                    record_ids = set(map(itemgetter("training_record_id"), event_data))
-                self._merge_fact_events(session, record_ids, event_data)
-                result.processed = len(record_ids)
+        sample_data = fact_data[4]
+        if sample_data:
+            with self._db_manager.write_session() as session:
+                self._merge_fact_samples(session, sample_data)
+                result.processed = len(sample_data)
 
         return result
 
@@ -997,14 +943,14 @@ class AutoELTService(BaseELTService):
             choices = set(choices)
             len_choices = len(choices)
             result.message = "No data to process"
-            for items in self.load_auto_sessions(start_date, end_date, batch_size, force=force):
+            for items in self.load_auto_sessions(start_date, end_date, batch_size, choices, force=force):
                 processed_rows = self.transform_auto_sessions(items, choices)
                 _r = self._insert_auto_fact_data(processed_rows)
-                if _r.processed > 0 and len_choices == 3:
+                if _r.processed > 0 and len_choices == 0:
                     self._update_completion_status(items)
                 result.processed += _r.processed
                 result.skipped += _r.skipped
-            if result.processed > 0 and len_choices == 3:
+            if result.processed > 0 and len_choices == 0:
                 last_session = items[-1]
                 last_record_date = last_session.get("record_date")
                 result.last_processed_record_date = (

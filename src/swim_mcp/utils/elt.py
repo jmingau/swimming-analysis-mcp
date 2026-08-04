@@ -20,6 +20,7 @@ from ..db.models.processed_data import (
     DimTrainingPlans,
     DimTrainingTypes
 )
+from ..db.models.raw_data import RawDataSwimEvent, RawDataSwimSample
 from .llm import SwimSegmentParser
 import re, os
 import numpy as np
@@ -612,11 +613,13 @@ class FactSwimSampleAutoTransformer:
     raw_data_swim_sample → fact_swim_sample（直接提取转换）
     """
 
-    def extract(self, sample_rows: list, session_id: str) -> list:
+    def extract(self, sample_rows: list) -> list:
         facts = []
         for s in sample_rows:
+            if isinstance(s, RawDataSwimSample):
+                s = s.to_dict(time_format=None)
             facts.append({
-                "training_record_id": session_id,
+                "training_record_id": s.get("session_id"),
                 "sample_timestamp": s.get("sample_timestamp"),
                 "heart_rate_bpm": s.get("heart_rate_bpm"),
                 "avg_pace_seconds_per_100m": s.get("avg_pace_seconds_per_100m"),
@@ -632,11 +635,13 @@ class FactSwimEventAutoTransformer:
     raw_data_swim_event → fact_swim_event（直接提取转换）
     """
 
-    def extract(self, event_rows: list, session_id: str) -> list:
+    def extract(self, event_rows: list) -> list:
         facts = []
         for e in event_rows:
+            if isinstance(e, RawDataSwimEvent):
+                e = e.to_dict(time_format=None)
             facts.append({
-                "training_record_id": session_id,
+                "training_record_id": e.get("session_id"),
                 "event_timestamp": e.get("event_timestamp"),
                 "event_name": e.get("event_name"),
                 "event_type": e.get("event_type"),
