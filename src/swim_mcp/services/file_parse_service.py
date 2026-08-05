@@ -2001,11 +2001,15 @@ def _validate_anomaly_rest_time(swim_session: Dict[str, Any],
                     middle_indices_start_at = 2
                     middle_indices_end_at = len(idle_indices)
                     index_groups = [poollength_seg_df.index[1], poollength_seg_df.index[2]]
+                    # 安全起见，只有不存在多拆单圈错误才允许合并，由于案例20260805101200出现首空闲其实是独立单圈的情况
+                    # 否则，给出组合信息，等待人工处理
+                    need_human_merge = (RawParseAnomalyFlags.SPLIT_MERGE.value in anomaly_flags)
                     adjust_info['merge_groups'].append({'position': 'head',
                                                         'index_groups': index_groups,
-                                                        'need_human_merge': False})
+                                                        'need_human_merge': need_human_merge})
                     adjust_info['total_adjust_seconds'] += tail_seconds
-                    middle_merge_candidate[poollength_seg_df.index[2]] = middle_merge_candidate.loc[index_groups].sum()
+                    if not need_human_merge:
+                        middle_merge_candidate[poollength_seg_df.index[2]] = middle_merge_candidate.loc[index_groups].sum()
                     anomaly_flags.add(RawParseAnomalyFlags.REST_TIME_ERROR.value)
                     has_anomaly = True
 
@@ -2030,11 +2034,15 @@ def _validate_anomaly_rest_time(swim_session: Dict[str, Any],
                     poollength_seg_df.loc[last_idle_idx, 'stroke_count'] = tail_stroke_count
                     poollength_seg_df.loc[last_idle_idx, 'avg_swolf'] = round(tail_stroke_count + tail_seconds)
                     index_groups = [last_basic_idx, last_idle_idx]
+                    # 安全起见，只有不存在多拆单圈错误才允许合并，由于案例20260805101200出现首空闲其实是独立单圈的情况
+                    # 否则，给出组合信息，等待人工处理
+                    need_human_merge = (RawParseAnomalyFlags.SPLIT_MERGE.value in anomaly_flags)
                     adjust_info['merge_groups'].append({'position': 'tail',
                                                         'index_groups': index_groups,
-                                                        'need_human_merge': False})
+                                                        'need_human_merge': need_human_merge})
                     adjust_info['total_adjust_seconds'] += tail_seconds
-                    middle_merge_candidate[last_basic_idx] = middle_merge_candidate.loc[index_groups].sum()
+                    if not need_human_merge:
+                        middle_merge_candidate[last_basic_idx] = middle_merge_candidate.loc[index_groups].sum()
                     anomaly_flags.add(RawParseAnomalyFlags.REST_TIME_ERROR.value)
                     has_anomaly = True
 
