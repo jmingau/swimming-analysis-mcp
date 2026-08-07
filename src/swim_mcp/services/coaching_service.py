@@ -1144,13 +1144,12 @@ class CoachingService:
         groups = []
         avg_swolfs = []
         avg_paces = []
-        avg_hrs = []
         recovery_rates = []
         for group_no, group in valid_segments_df.groupby('group_number'):
             is_idle_group = group['segment_type'] == SegmentTypeEnum.IDLE.value
             idle_group = group[is_idle_group]
             exercise_group = group[~is_idle_group]
-            max_hr = int(exercise_group['segment_max_heart_rate'].max())
+            exercise_max_hr = int(exercise_group['segment_max_heart_rate'].max())
             group_analysis = {
                 "group_number": group_no,
                 "distance_meters": int(exercise_group["segment_distance_meters"].sum()),
@@ -1165,14 +1164,13 @@ class CoachingService:
                                                                                    'segment_stroke_count'),
                 "avg_heart_rate": compute_avg_heart_rate_from_records(exercise_group, 'segment_avg_heart_rate', 
                                                                       'segment_duration_seconds'),
-                "max_heart_rate": max_hr
+                "max_heart_rate": exercise_max_hr,
+                "min_heart_rate": int(exercise_group["segment_min_heart_rate"].min()),
             }
             if group_analysis["avg_swolf"]:
                 avg_swolfs.append(group_analysis["avg_swolf"])
             if group_analysis["avg_pace_sec_per_100m"]:
                 avg_paces.append(group_analysis["avg_pace_sec_per_100m"])
-            if group_analysis["avg_heart_rate"]:
-                avg_hrs.append(group_analysis["avg_heart_rate"])
 
             if not include_recovery:
                 groups.append(group_analysis)
@@ -1180,20 +1178,23 @@ class CoachingService:
 
             recovery = None
             if not idle_group.empty:
+                # 使用计算恢复间歇的心率恢复率 = (rest_peak_hr - rest_min_hr)/rest_peak_hr
+                rest_peak_hr = int(idle_group.iloc[0]['segment_max_heart_rate'])
                 # Recovery HR: 空闲段的最低心率
-                recovery_hr = idle_group.iloc[0]['segment_min_heart_rate']
-                rest_duration = idle_group.iloc[0]['segment_duration_seconds']
+                rest_min_hr = int(idle_group.iloc[0]['segment_min_heart_rate'])
+                rest_duration = float(idle_group.iloc[0]['segment_duration_seconds'])
         
                 # 计算恢复率
-                recovery_rate = round(float((max_hr - recovery_hr) / max_hr),4) if max_hr != 0 else 0.0
-                recovery_bpm = int(max_hr - recovery_hr) if max_hr != 0 else 0
+                recovery_rate = round(float((rest_peak_hr - rest_min_hr) / rest_peak_hr),4) if rest_peak_hr != 0 else 0.0
+                recovery_bpm = int(rest_peak_hr - rest_min_hr) if rest_peak_hr != 0 else 0
                 recovery = {
-                            "end_heart_rate": int(max_hr),
-                            "recovery_heart_rate": int(recovery_hr),
-                            "recovery_rate": recovery_rate,
-                            'recovery_bpm': recovery_bpm,
-                            "recovery_duration_seconds": round(rest_duration, 1),
-                        }
+                    "recovery_window_seconds": round(rest_duration, 1),
+                    "rest_peak_heart_rate": rest_peak_hr,
+                    "rest_min_heart_rate": rest_min_hr,
+                    "recovery_rate": recovery_rate,
+                    'recovery_bpm': recovery_bpm,
+                    "delayed_peak_detected": rest_peak_hr > exercise_max_hr,
+                }
                 recovery_rates.append(recovery_rate)
             group_analysis["recovery"] = recovery
             groups.append(group_analysis)
@@ -1205,8 +1206,6 @@ class CoachingService:
                 trends["pace"] = get_trend_with_confidence(avg_paces, metric_name="pace")["trend"]
             if avg_swolfs:
                 trends["swolf"] = get_trend_with_confidence(avg_swolfs, metric_name="swolf")["trend"]
-            if avg_hrs:
-                trends["heart_rate"] = get_trend_with_confidence(avg_hrs, metric_name="heart_rate")["trend"]
             if include_recovery:
                 trends["recovery"] = get_hr_recovery_trend(recovery_rates)["trend"]
 

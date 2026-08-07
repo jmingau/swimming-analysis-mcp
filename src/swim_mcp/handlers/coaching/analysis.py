@@ -599,23 +599,24 @@ async def get_training_group_analysis(
                     "avg_pace_sec_per_100m": 134.9,
                     "avg_heart_rate": 142,
                     "max_heart_rate": 152,
+                    "min_heart_rate": 132,
                     "avg_swolf": 93,
                     "total_stroke_count": 26,
                     "avg_stroke_rate": 23,
                     "recovery": {
-                        "end_heart_rate": 152,
-                        "recovery_heart_rate": 138,
+                        "recovery_window_seconds": 60.0,
+                        "rest_peak_heart_rate": 152,
+                        "rest_min_heart_rate": 138,
                         "recovery_rate": 0.0921,
-                        "recovery_bpm:: 14,
-                        "recovery_duration_seconds": 60.0
+                        "recovery_bpm": 14,
+                        "delayed_peak_detected": false
                     }
                 }
             ],
             "trends": {
                 "pace": "improving (-2.5%)",
                 "swolf": "stable",
-                "heart_rate": "rising (+3%)",
-                "recovery": "degrading"
+                "recovery": "improving (+3.1pp)"
             }
         }
 

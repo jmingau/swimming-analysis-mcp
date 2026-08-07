@@ -90,8 +90,10 @@ swimming-analysis-mcp/
 │   ├── db/                      # 数据库模型和工具
 │   ├── services/                # 业务逻辑（ETL、分析、查询）
 │   ├── servers/                 # MCP Server 定义（每个文件对应一个服务器）
+│   │   ├── monitor.py           # swim 日志信息主服务器
 │   │   └── coaching.py          # swim_coach 主服务器
 │   ├── handlers/                # MCP 原语（按服务器分组）
+│   │   ├── monitor/
 │   │   └── coaching/            # swim_coach 服务器的 handlers
 │   │       ├── tools/           # MCP Tools
 │   │       ├── resources/       # MCP Resources
@@ -108,14 +110,18 @@ swimming-analysis-mcp/
 
 项目使用三层数据架构：
 
-1. **raw_data** - 原始数据层
-   - 存储未处理的游泳训练原始数据
+1. **raw_files** - 原始文件层
+  - 存储原始数据文件
 
-2. **processed_data** - 处理数据层
+2. **raw_data** - 原始数据层
+   - 存储未处理的游泳训练原始数据
+   - 原始数据文件解析后的原始数据
+
+3. **processed_data** - 处理数据层
    - 维度表（日期、泳池、泳姿、训练类型等）
    - 事实表（训练记录、分段数据、心率区间）
 
-3. **analysis_data** - 分析数据层
+4. **analysis_data** - 分析数据层
    - 周总结、月总结
    - 个人基线指标
 
