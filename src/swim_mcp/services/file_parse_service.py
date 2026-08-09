@@ -1104,13 +1104,15 @@ def _fix_anomaly_no_stroke(swim_session: dict, swim_segment: list[dict],
     """
     session_data = swim_session.copy()
     training_flag = swim_session.get("training_flag")
-    segment_df = pd.DataFrame(swim_segment)
-    segment_df['duration_seconds'] = segment_df['duration_seconds'].astype(float)
 
     if training_flag in (RawParseTrainingFlags.NO_STROKE.value,
                             RawParseTrainingFlags.SINGLE_STROKE.value):
         # 会话数据修复: 划距，划数，划频，SWOLF，配速，移动时间和休息时间
         # 段数据修复: 划数，划频，SWOLF，配速，泳姿，距离
+        segment_df = pd.DataFrame(swim_segment)
+        segment_df['start_time'] = pd.to_datetime(segment_df['start_time'])
+        segment_df['end_time'] = pd.to_datetime(segment_df['end_time'])
+        segment_df['duration_seconds'] = segment_df['duration_seconds'].astype(float)
 
         # ── 计算活动/空闲分段数量 ──────────────────────────
         lap_mask = segment_df['window_type'] == RawSegmentWindowTypeEnum.LAP.value
@@ -1198,14 +1200,15 @@ def _fix_anomaly_no_stroke(swim_session: dict, swim_segment: list[dict],
             real_active = active_lap_mask
             active_len = active_count
         segment_df.loc[real_active, 'swim_style'] = f"{swim_session['swim_style']}-无划臂"
-        if swim_session['distance_meters'] and active_len:
+        if active_len:
             active_indices = segment_df[real_active].index
-            segment_distance = int(swim_session['distance_meters'] / active_len)
-            segment_df.loc[real_active, 'distance_meters'] = segment_distance
-            segment_df_duration = segment_df.loc[real_active, 'duration_seconds']
-            segment_df.loc[real_active, 'avg_pace_seconds_per_100m'] = (
-                segment_df_duration / (segment_distance / 100)
-            )
+            segment_distance = int((swim_session['distance_meters'] or 0) / active_len)
+            if segment_distance > 0:
+                segment_df.loc[real_active, 'distance_meters'] = segment_distance
+                segment_df_duration = segment_df.loc[real_active, 'duration_seconds']
+                segment_df.loc[real_active, 'avg_pace_seconds_per_100m'] = (
+                    segment_df_duration / (segment_distance / 100)
+                )
 
             # 不等时调整最后一个活动分段的时长
             if not equal_counts and active_len > 0:
@@ -1220,9 +1223,10 @@ def _fix_anomaly_no_stroke(swim_session: dict, swim_segment: list[dict],
                 if last_duration < 0:
                     last_duration = 0.0
                 segment_df.at[active_indices[-1], 'duration_seconds'] = last_duration
-                segment_df.at[active_indices[-1], 'avg_pace_seconds_per_100m'] = (
-                    last_duration / (segment_distance / 100) if segment_distance > 0 else 0.0
-                )
+                if segment_distance > 0:
+                    segment_df.at[active_indices[-1], 'avg_pace_seconds_per_100m'] = (
+                        last_duration / (segment_distance / 100)
+                    )
 
             idle_len = idle_count
             # 当空闲分段数 idle_len == active_len 时，调整最后一个空闲分段时长
@@ -1231,7 +1235,15 @@ def _fix_anomaly_no_stroke(swim_session: dict, swim_segment: list[dict],
                 last_idle = round(session_data['rest_time'] - float(previous_idle.sum()), 2)
                 if last_idle < 0:
                     last_idle = 0.0
-                segment_df.at[segment_df[idle_lap_mask].index[-1], 'duration_seconds'] = last_idle
+                last_active_endtime = segment_df.at[active_indices[-1], 'end_time']
+                last_idle_index = segment_df[idle_lap_mask].index[-1]
+                segment_df.at[last_idle_index, 'duration_seconds'] = last_idle
+                # 还修正最后一个空闲分段开始时间
+                segment_df.at[last_idle_index, 'start_time'] = last_active_endtime
+                segment_df.at[last_idle_index, 'end_time'] = last_active_endtime + pd.Timedelta(
+                    seconds=round(last_idle)
+                )
+
 
         session_data['anomaly_fixed_status'][anomaly_flag]['segment'] = True
 

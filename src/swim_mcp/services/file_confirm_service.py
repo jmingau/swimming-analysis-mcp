@@ -1084,6 +1084,8 @@ def _expand_confirmation_by_no_stroke(db_session: Session,
                 confirmation['avg_pace_seconds_per_100m'] = get_avg_pace_per_100m(moving_time, distance_meters) or 0
             return
         lap_segment_df = pd.DataFrame(lap_segments)
+        lap_segment_df['start_time'] = pd.to_datetime(lap_segment_df['start_time'])
+        lap_segment_df['end_time'] = pd.to_datetime(lap_segment_df['end_time'])
         lap_segment_df.set_index('segment_id', inplace=True) 
         # ── 计算活动/空闲分段数量 ──────────────────────────
         active_lap_mask = (lap_segment_df['segment_number'] % 2 == 1)
@@ -1154,14 +1156,15 @@ def _expand_confirmation_by_no_stroke(db_session: Session,
             real_active = active_lap_mask
             active_len = active_count
         lap_segment_df.loc[real_active, 'swim_style'] = f"{swim_style}-无划臂"
-        if distance_meters and active_len:
+        if active_len:
             active_indices = lap_segment_df[real_active].index
             segment_distance = int(distance_meters / active_len)
-            lap_segment_df.loc[real_active, 'distance_meters'] = segment_distance
-            segment_df_duration = lap_segment_df.loc[real_active, 'duration_seconds']
-            lap_segment_df.loc[real_active, 'avg_pace_seconds_per_100m'] = (
-                segment_df_duration / (segment_distance / 100)
-            )
+            if segment_distance > 0:
+                lap_segment_df.loc[real_active, 'distance_meters'] = segment_distance
+                segment_df_duration = lap_segment_df.loc[real_active, 'duration_seconds']
+                lap_segment_df.loc[real_active, 'avg_pace_seconds_per_100m'] = (
+                    segment_df_duration / (segment_distance / 100)
+                )
 
             # 不等时调整最后一个活动分段的时长
             if not equal_counts and active_len > 0:
@@ -1175,9 +1178,10 @@ def _expand_confirmation_by_no_stroke(db_session: Session,
                 if last_duration < 0:
                     last_duration = 0.0
                 lap_segment_df.at[active_indices[-1], 'duration_seconds'] = last_duration
-                lap_segment_df.at[active_indices[-1], 'avg_pace_seconds_per_100m'] = (
-                    last_duration / (segment_distance / 100) if segment_distance > 0 else 0.0
-                )
+                if segment_distance > 0:
+                    lap_segment_df.at[active_indices[-1], 'avg_pace_seconds_per_100m'] = (
+                        last_duration / (segment_distance / 100)
+                    )
 
             idle_len = idle_count
             # 当空闲分段数 idle_len == active_len 时，调整最后一个空闲分段时长
@@ -1186,7 +1190,14 @@ def _expand_confirmation_by_no_stroke(db_session: Session,
                 last_idle = round(confirmation['rest_time'] - float(previous_idle.sum()), 2)
                 if last_idle < 0:
                     last_idle = 0.0
-                lap_segment_df.at[lap_segment_df[idle_lap_mask].index[-1], 'duration_seconds'] = last_idle
+                last_active_endtime = lap_segment_df.at[active_indices[-1], 'end_time']
+                last_idle_index = lap_segment_df[idle_lap_mask].index[-1]
+                lap_segment_df.at[last_idle_index, 'duration_seconds'] = last_idle
+                # 还修正最后一个空闲分段开始时间
+                lap_segment_df.at[last_idle_index, 'start_time'] = last_active_endtime
+                lap_segment_df.at[last_idle_index, 'end_time'] = last_active_endtime + pd.Timedelta(
+                    seconds=round(last_idle)
+                )
 
         lap_updates = lap_segment_df[['distance_meters', "avg_swolf", "duration_seconds",
                                        "stroke_count", "stroke_rate", 'segment_type',
