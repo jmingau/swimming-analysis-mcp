@@ -1978,6 +1978,7 @@ def _validate_anomaly_rest_time(swim_session: Dict[str, Any],
     if swim_events:
         events_df = pd.DataFrame(swim_events)
         events_df['event_timestamp'] = pd.to_datetime(events_df['event_timestamp']) 
+        events_df = events_df.sort_values(by=['event_timestamp']).reset_index(drop=True)
         middle_indices_start_at = 0
         middle_indices_end_at = len(idle_indices)
         middle_merge_candidate = poollength_seg_df[EnvRestTimeConfig.MIDDLE_IDLE_BASIC_DIFF_FIELD]
@@ -1995,12 +1996,13 @@ def _validate_anomaly_rest_time(swim_session: Dict[str, Any],
                 # 提升首空闲为休息异常的判断节点：存在划数
                 # 拆分原空闲池长分段，只需要拆分为两个新空闲分段就可以
                 first_basic_row = poollength_seg_df.loc[poollength_seg_df.index[1]]
+                event_start_time = events_df.at[0, 'event_timestamp']
                 new_first_idle_row = {
                     'session_id': old_first_idle_row['session_id'],
                     'record_date': old_first_idle_row['record_date'],
                     'file_id': old_first_idle_row['file_id'],
                     'source_type': old_first_idle_row['source_type'],
-                    'duration_seconds': round((first_idle_stroke_timestamp - old_first_idle_row['start_time']).total_seconds(),1),
+                    'duration_seconds': round((first_idle_stroke_timestamp - event_start_time).total_seconds(),1),
                     'distance_meters': old_first_idle_row['distance_meters'],
                     'start_time': old_first_idle_row['start_time'],
                     'end_time': first_idle_stroke_timestamp.floor('s'),
