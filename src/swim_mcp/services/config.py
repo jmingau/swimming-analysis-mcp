@@ -11,6 +11,9 @@ class EnvRestTimeConfig:
     """
     休息时间错误相关处理的配置
     """
+    # 首空闲 stroke 数量阈值，默认为1
+    HEAD_IDLE_STROKE_LIMIT = int(os.getenv('REST_TIME_HEAD_IDLE_STROKE_LIMIT', '1'))
+    
     # 尾空闲 stroke 数量阈值，默认为3
     TAIL_IDLE_STROKE_LIMIT = int(os.getenv('REST_TIME_TAIL_IDLE_STROKE_LIMIT', '3'))
 

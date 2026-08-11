@@ -1,4 +1,4 @@
-# 游泳数据录入与确认技能（Data Ingestion & Confirmation Skill v1.2）
+# 游泳数据录入与确认技能（Data Ingestion & Confirmation Skill v1.3）
 
 ## 概述
 
@@ -198,13 +198,13 @@ stroke_rate, stroke_count, water_temperature_c, segment_number
 - 优先从缓存中匹配 `training_flag` 或 `remark` 关键词
 - 匹配不到则标注“需人工确认”，**不再发起新查询**
 
-#### 7.2 训练计划
+#### A.7.2 训练计划
 
 - **禁止调用** `get_training_plans`（解析时已自动匹配，准确率约 95%）
 - 草稿已有 `training_plan` → 直接采用
 - 草稿无 `training_plan` → 从 `remark` 推断；推断不出则保持为空，标注“需人工补充”
 
-#### 7.3 混合泳类型
+#### A.7.3 混合泳类型
 
 仅当 `swim_style = “混合泳”` 时必填。
 
@@ -213,13 +213,20 @@ stroke_rate, stroke_count, water_temperature_c, segment_number
 - 从 `remark` 提取关键词，在缓存中匹配
 - 匹配不到则标注“需人工确认”，**不再发起新查询**
 
-#### 7.4 TSS
+#### A.7.4 TSS
 
 - 若 `tss` 为空 → 标注“需人工补充”，不自动填充
 
-#### 7.5 个人感受
+#### A.7.5 个人感受
 
-- 优先使用 `remark` 内容，否则保留原始感受或留空，不编造
+- 优先使用 `remark` 内容，否则保留原始感受或留空，不编造。
+- **⚠️ 截断检测**：由于 FIT 文件对备注字段有字符限制，`remark` 或 `personal_feeling` 可能以 `...` 结尾（表示内容被截断）。当检测到截断标志时，**必须**向用户提示：
+
+> ⚠️ **发现备注信息被截断**  
+> 原始备注内容过长，FIT 文件已截断（以 `...` 结尾），部分信息可能丢失。  
+> 请补充完整的个人感受或备注信息，以便更准确地记录本次训练。
+
+- 用户补充后，在确认指令中填入 `personal_feeling` 字段。
 
 ---
 
@@ -261,6 +268,36 @@ stroke_rate, stroke_count, water_temperature_c, segment_number
 - **不得**在更新后自动调用 `confirm_drafts_batch`
 - 仅当用户明确授权后，才能执行
 
+#### 新维度创建（仅当用户确认接受新维度时）
+
+在确认流程中，如果用户接受了之前建议的**新训练类型**或**新混合类型**（即该名称在系统中不存在），则在执行 `confirm_drafts_batch` **之后**，必须调用对应的维度添加工具，写入完整的维度信息。
+
+**触发条件：**
+- 用户在对话中明确接受了某个建议的**新训练类型**或**新混合类型**名称。
+- 该名称在对应的维度表中不存在（已通过查询确认）。
+
+**操作方式（按顺序执行）：**
+
+1. **先执行确认操作**：调用 `confirm_drafts_batch` 完成草稿确认（写入事实表）。
+2. **再添加新维度**：
+   - 如果是**训练类型**：调用 `add_training_type`
+     - `name`: 用户确认的名称
+     - `category`: 根据 `training_flag` 或训练内容自动填入（如为“练习”）
+     - `purpose`: 根据 `training_flag` 匹配（如“技术打磨”、“耐力巩固”等）
+     - `intensity`: 根据 `training_flag` 匹配（如“R1-轻松恢复”、“R3-阈值发展”等）
+   - 如果是**混合泳类型**：调用 `add_swim_medley_style`
+     - `name`: 用户确认的名称
+     - `description`: 可简要描述组合比例（如“100m蛙+25m自+25m自”）
+
+**示例**：
+
+> 用户确认接受“自由泳握拳游技术感知”作为新训练类型，则确认执行后调用：
+> `add_training_type(name="自由泳握拳游技术感知", category="练习", purpose="技术打磨", intensity="R1-轻松恢复")`
+
+**注意事项**：
+- **不强制**要求用户填写所有维度属性，系统会提供合理的默认值，用户可自行修改后再提交。
+- 如果用户未提供完整属性，系统会基于 `training_flag` 或 `remark` 内容自动推算，并展示给用户确认后再执行。
+
 ---
 
 ## Step B：手动录入流程
@@ -292,6 +329,8 @@ stroke_rate, stroke_count, water_temperature_c, segment_number
 - 用户提供的 `training_type`、`training_plan`、`medley_style` 如不存在于维度表中，系统会在 `ELT` 时**自动创建**（仅添加名称，其他字段留空）。
 - **可选步骤：**若用户希望录入时关联已有维度的完整信息（如训练目的、强度、描述等），可主动要求先查询维度是否存在。此时调用对应的 `get_*` 工具查询。
 - 默认情况下，**不强制验证维度是否存在**，直接按用户提供的名称录入即可。
+
+> 💡 **新维度处理**：如果用户录入时使用了新的 `training_type` 或 `medley_style`（维度表中不存在），系统会在 ELT 阶段自动创建名称，但其他字段留空。若你希望立即填写完整维度信息（如类别、目的、强度等），可在录入完成后，手动调用对应的 `add_training_type` 或 `add_swim_medley_style` 工具补充完整信息。
 
 ---
 
