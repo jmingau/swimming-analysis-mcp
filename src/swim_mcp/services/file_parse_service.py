@@ -1388,7 +1388,7 @@ def _find_best_merge_candidates(swim_session: dict, swim_segment: list[dict]) ->
     - 这两个最小时长要求满足以下条件
         1. 必须是相邻的两个”基本“分段
         2. 这两个相邻”基本“分段，也必须是同一泳姿
-    - 要求是非无划臂的活动
+    - 要求是非无划臂的活动，并且不存在休息时间异常的情况
 
     Args:
         swim_session (dict): 游泳会话数据，此处数据是已经修正过的，包含了正确的划距、SWOLF和配速等信息
@@ -1397,8 +1397,9 @@ def _find_best_merge_candidates(swim_session: dict, swim_segment: list[dict]) ->
     Returns:
         list[tuple]: 最适合合并的多个单圏分段的索引列表，格式为 [(index1, index2), ...]。如果没有找到合适的分段，则返回空列表。
     """
-    is_no_stroke = swim_session['training_flag'] in (RawParseTrainingFlags.NO_STROKE.value)
-    if is_no_stroke:
+    not_allowed = (swim_session['training_flag'] in (RawParseTrainingFlags.NO_STROKE.value) 
+                   or RawParseAnomalyFlags.REST_TIME_ERROR.value in swim_session['anomaly_flags'])
+    if not_allowed:
         return []
     
     num_active_lengths = int(swim_session['num_active_lengths'])
@@ -1893,7 +1894,7 @@ def _validate_anomaly_rest_time(swim_session: Dict[str, Any],
               'merge_groups': [
                   {
                       'position': 'head' | 'middle' | 'tail',
-                      'index_groups': [#0, #1] or [[#2, #3], [#4, #5]],  # 要合并的分段索引组合，池长分段索引从 0 开始
+                      'index_groups': [#0, #1] or [[#2, #3], [#4, #5]],  # 要合并的分段索引组合，池长分段索引从 0 开始（而segment_number是按1开始）
                       'need_human_merge': false,   # 是否需要人工合并，False 表示自动合并，True 表示需要人工合并
                   }
               ]
@@ -2115,8 +2116,6 @@ def _validate_anomaly_rest_time(swim_session: Dict[str, Any],
                         mid_stroke_count = 0
                     poollength_seg_df.loc[mid_idx, 'stroke_count'] = mid_stroke_count
                     poollength_seg_df.loc[mid_idx, 'avg_swolf'] = round(mid_stroke_count + middle_seconds)
-                    # 把空闲分段更改为基本分段，防止多拆单圈距离异常时，只一个单圈分拆的情况处理修正
-                    poollength_seg_df.loc[mid_idx, 'segment_type'] = SegmentTypeEnum.BASIC.value
                     index_groups = [mid_idx, merge_idx]
                     # 安全起见，只有不存在多拆单圈错误，或者存在多拆单圈错误但已修复时才允许合并
                     # 否则，给出组合信息，等待人工处理
