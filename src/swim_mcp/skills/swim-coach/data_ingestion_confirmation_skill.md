@@ -247,10 +247,10 @@ stroke_rate, stroke_count, water_temperature_c, segment_number
     3. **整合后的 `segment_corrections`：**
     ```json
     {
-  "merge": [[2, 3], [4, 5]],
-  "update": {"3": {"stroke_count": 3}}
-}
-```
+    "merge": [[2, 3], [4, 5]],
+    "update": {"3": {"stroke_count": 3}}
+    }
+    ```
 
 ---
 
