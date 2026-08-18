@@ -257,7 +257,7 @@ class FileParseService:
                 swim_segments = self._merge_swim_segments({
                     RawFileTypeEnum.FIT.value: fit_data.swim_length_segments + fit_data.swim_lap_segments,
                     RawFileTypeEnum.JSON.value: json_data.swim_length_segments + json_data.swim_lap_segments
-                })
+                }, json_data.swim_events)
                 swim_heart_rate_zones = fit_data.swim_heart_rate_zones or json_data.swim_heart_rate_zones
                 swim_samples = fit_data.swim_samples or json_data.swim_samples
                 swim_events = json_data.swim_events
@@ -276,7 +276,7 @@ class FileParseService:
                 swim_session = self._merge_swim_session({RawFileTypeEnum.JSON.value: json_data.swim_session}, False)
                 swim_segments = self._merge_swim_segments({
                     RawFileTypeEnum.JSON.value: json_data.swim_length_segments + json_data.swim_lap_segments
-                })
+                }, json_data.swim_events)
                 swim_heart_rate_zones = json_data.swim_heart_rate_zones
                 swim_samples = json_data.swim_samples
                 swim_events = json_data.swim_events
@@ -439,7 +439,7 @@ class FileParseService:
 
         return swim_session
         
-    def _merge_swim_segments(self, data_source: Dict[str, List[Dict[str, Any]]]) -> List[Dict[str, Any]]:
+    def _merge_swim_segments(self, data_source: Dict[str, List[Dict[str, Any]]], event_data: list=[]) -> List[Dict[str, Any]]:
         """
         合并游泳段数据
         如果同时存在FIT和JSON数据，按如下规则进行合并：
@@ -455,7 +455,7 @@ class FileParseService:
 
         Args:
             data_source: 数据源，包含FIT和JSON的分段数据
-            swim_session: 游泳会话数据，包含训练标志，用于判断数据来源
+            event_data: 游泳事件数据
 
         Returns:
             List[Dict[str, Any]]: 合并后的游泳段数据
@@ -465,8 +465,13 @@ class FileParseService:
         _convert_to_list = lambda x: x if isinstance(x, Iterable) and not isinstance(x, (str, bytes)) else [x]
         if fit_segments and json_segments:
             fit_df = pd.DataFrame(fit_segments)
-            json_df = pd.DataFrame(json_segments)
+            fit_df['start_time'] = pd.to_datetime(fit_df['start_time'])
+            fit_df['end_time'] = pd.to_datetime(fit_df['end_time'])
             fit_df = fit_df.replace({np.nan: None, pd.NaT: None})
+
+            json_df = pd.DataFrame(json_segments)
+            json_df['start_time'] = pd.to_datetime(json_df['start_time'])
+            json_df['end_time'] = pd.to_datetime(json_df['end_time'])            
             json_df = json_df.replace({np.nan: None, pd.NaT: None})
 
             fit_df_pool_length = fit_df[fit_df['window_type']==RawSegmentWindowTypeEnum.POOL_LENGTH.value]
@@ -490,6 +495,13 @@ class FileParseService:
                 'avg_swolf', 'avg_heart_rate', 'max_heart_rate', 'min_heart_rate', 
                 'stroke_rate', 'stroke_count', 'water_temperature_c', 'calories_burned'
             ]
+            # 使用事件数据更新基本池长单圈的划数
+            event_basic_segment_strokes = _count_event_basic_strokes(event_data, 
+                                                                     fit_df_pool_length_base[['start_time', 'end_time']])
+            if event_basic_segment_strokes:
+                json_df_pool_length_base['stroke_count'] = event_basic_segment_strokes
+                json_df_pool_length_base['avg_swolf'] = (json_df_pool_length_base['stroke_count'] + json_df_pool_length_base['duration_seconds']).round().astype(int)
+                json_df_pool_length_base['stroke_rate'] = (json_df_pool_length_base['stroke_count'] / json_df_pool_length_base['duration_seconds'] * 60).round().astype(int)
             fit_df_pool_length_base[json_fields] = None
             pool_length_combine_df = fit_df_pool_length_base.combine_first(json_df_pool_length_base)
             fit_df_pool_length_idle = fit_df_pool_length[
@@ -514,12 +526,11 @@ class FileParseService:
                 _apply_combine_to_list(f, json_df_pool_length_base['source_type'].iloc[i]) 
                 for i, f in enumerate(pool_length_combine_df['source_type'])
             ]
-            length_segment_df = pd.concat([fit_df_pool_length_idle, pool_length_combine_df]).sort_values(by='start_time').reset_index(drop=True)
+            length_segment_df = pd.concat([fit_df_pool_length_idle, pool_length_combine_df]).sort_values(by='end_time').reset_index(drop=True)
             # 重置排序号
             length_segment_df['segment_number'] = list(range(1, len(length_segment_df)+1))
-            json_df_lap = json_df_lap.sort_values(by="start_time").reset_index(drop=True)
+            json_df_lap = json_df_lap.sort_values(by="end_time").reset_index(drop=True)
             json_df_lap['segment_number'] = list(range(1, len(json_df_lap)+1))
-            #json_df_lap.loc[json_df_lap['segment_number'] % 2 == 0, 'segment_type'] = SegmentTypeEnum.IDLE.value
             
             return length_segment_df.to_dict(orient='records') + json_df_lap.to_dict(orient='records')
         else:
@@ -541,9 +552,6 @@ class FileParseService:
                 ].sort_values(by='end_time').reset_index(drop=True)
                 segment_df_pool_length['segment_number'] = list(range(1, len(segment_df_pool_length)+1))
                 segment_df_lap['segment_number'] = list(range(1, len(segment_df_lap)+1))
-                # 处理手动圏数中的空闲，不用处理，让修正无划臂数据时，再做处理，因为是它们才使用lap的分段数据
-                #idle_lap_mask = segment_df_lap['segment_number'] % 2 == 0
-                #segment_df_lap.loc[idle_lap_mask, 'segment_type'] = SegmentTypeEnum.IDLE.value
                 
                 segments = segment_df_pool_length.to_dict(orient='records') + segment_df_lap.to_dict(orient='records')
             
@@ -763,7 +771,7 @@ class FileParseService:
                                 merged_existing = [{k: v for k,v in es.items() if k not in ('segment_id', 'created_at')}
                                                     for es in existing_segments]
                                 new_segments = self._merge_swim_segments({existing_source_type[0]: merged_existing,
-                                                            new_source_type[0]: new_segments})
+                                                            new_source_type[0]: new_segments}, new_events)
                             merged_swim_session, merged_segments = self._fix_anomaly_datas(merged_swim_session,
                                                                                            new_segments,
                                                                                            new_events)
@@ -1938,32 +1946,6 @@ def _validate_anomaly_rest_time(swim_session: Dict[str, Any],
     if not idle_indices:
         return swim_session, swim_segments
     
-    def _count_idle_strokes(event_df: pd.DataFrame, start_at: pd.Timestamp, end_at: pd.Timestamp, 
-                            need_buffer=True, need_first_timestamp=False) -> Tuple[int, Optional[pd.Timestamp]]:
-        """
-        计算空闲分段内划水次数
-        """ 
-        if event_df.empty:
-            return 0, None
-
-        idle_end_with_buffer = end_at        
-        # 为了包容毫秒级误差，将结束时间延长 0.1 秒（100 毫秒）
-        if need_buffer:
-            idle_end_with_buffer = end_at + pd.Timedelta(milliseconds=100)
-        stroke_mask = (
-            (event_df['event_name'] == 'swimming') &
-            (event_df['event_type'] == 'stroke') &
-            (events_df['event_timestamp'].between(start_at, idle_end_with_buffer))
-        )
-        stroke_count = int(stroke_mask.sum())
-        stroke_event_timestamp = None
-        if stroke_count > 0:
-            idle_strokes_event_idx = 0 if need_first_timestamp else -1
-            idle_strokes_event_indices = event_df.index[stroke_mask].tolist() 
-            stroke_event_timestamp = event_df.at[idle_strokes_event_indices[idle_strokes_event_idx],
-                                                 'event_timestamp']
-        return stroke_count, stroke_event_timestamp
-    
     # ---- 初始化异常标记和修正信息 ----
     anomaly_flags = set(swim_session.get('anomaly_flags') or [])
     anomaly_fixed_status = swim_session.get('anomaly_fixed_status') or {}
@@ -1989,14 +1971,13 @@ def _validate_anomaly_rest_time(swim_session: Dict[str, Any],
         if first_idle_idx == poollength_seg_df.index[0]:
             middle_indices_start_at = 1
             old_first_idle_row = poollength_seg_df.loc[first_idle_idx]
-            stroke_count, first_idle_stroke_timestamp = _count_idle_strokes(events_df, 
+            stroke_count, first_idle_stroke_timestamp = _count_event_strokes(events_df, 
                                                                             old_first_idle_row['start_time'], 
                                                                             old_first_idle_row['end_time'], 
                                                                             False, True)
             if stroke_count >= EnvRestTimeConfig.HEAD_IDLE_STROKE_LIMIT:
                 # 提升首空闲为休息异常的判断节点：存在划数
                 # 拆分原空闲池长分段，只需要拆分为两个新空闲分段就可以
-                first_basic_row = poollength_seg_df.loc[poollength_seg_df.index[1]]
                 event_start_time = events_df.at[0, 'event_timestamp']
                 new_first_idle_row = {
                     'session_id': old_first_idle_row['session_id'],
@@ -2014,14 +1995,10 @@ def _validate_anomaly_rest_time(swim_session: Dict[str, Any],
                 # 取合并后的分段在event中的stroke数据，再计算出空闲分段要补充的划数
                 # 不直接使用stroke_count，因为担心基本分段有可能会在多出一个从空闲中取得的划数
                 end_time = new_first_idle_row['end_time']
-                merge_stroke_count, _ = _count_idle_strokes(events_df, end_time, first_basic_row['end_time'])
-                first_stroke_count = merge_stroke_count - int(first_basic_row['stroke_count'])
-                if first_stroke_count < 0:
-                    first_stroke_count = 0
                 poollength_seg_df.loc[first_idle_idx, 'start_time'] = end_time
-                poollength_seg_df.loc[first_idle_idx, 'stroke_count'] = first_stroke_count
+                poollength_seg_df.loc[first_idle_idx, 'stroke_count'] = stroke_count
                 poollength_seg_df.loc[first_idle_idx, 'duration_seconds'] = tail_seconds
-                poollength_seg_df.loc[first_idle_idx, 'avg_swolf'] = round(first_stroke_count + tail_seconds)
+                poollength_seg_df.loc[first_idle_idx, 'avg_swolf'] = round(stroke_count + tail_seconds)
                 # 合并池长分段，并重置排序
                 poollength_seg_df = pd.concat([pd.DataFrame(new_first_idle_row), poollength_seg_df])
                 poollength_seg_df = poollength_seg_df.sort_values(by=['start_time']).reset_index(drop=True)
@@ -2049,21 +2026,14 @@ def _validate_anomaly_rest_time(swim_session: Dict[str, Any],
         if last_idle_idx == poollength_seg_df.index[-1]:
             middle_indices_end_at = -1
             last_idle_row = poollength_seg_df.loc[last_idle_idx]
-            stroke_count, _ = _count_idle_strokes(events_df, last_idle_row['start_time'], last_idle_row['end_time'])
+            stroke_count, _ = _count_event_strokes(events_df, last_idle_row['start_time'],
+                                                last_idle_row['end_time'], True)
             # 尾空闲 stroke 数量阈值，可通过环境变量配置，默认 3
             if stroke_count >= EnvRestTimeConfig.TAIL_IDLE_STROKE_LIMIT:
                 # 原分段数据不会出现连续的空闲分段，所以尾2的分段是基本分段，合并都是对相邻分段操作
                 last_basic_idx = poollength_seg_df.index[-2]
-                last_basic_row = poollength_seg_df.loc[last_basic_idx]
-                # 取合并后的分段在event中的stroke数据，再计算出空闲分段要补充的划数
-                # 不直接使用stroke_count，因为担心尾基本分段有可能会在多出一个从尾空闲中取得的划数
-                merge_stroke_count, _ = _count_idle_strokes(events_df, last_basic_row['start_time'], last_idle_row['end_time'])
-                tail_seconds = round(float(last_idle_row['duration_seconds']),2)
-                tail_stroke_count = merge_stroke_count - int(last_basic_row['stroke_count'])
-                if tail_stroke_count < 0:
-                    tail_stroke_count = 0
-                poollength_seg_df.loc[last_idle_idx, 'stroke_count'] = tail_stroke_count
-                poollength_seg_df.loc[last_idle_idx, 'avg_swolf'] = round(tail_stroke_count + tail_seconds)
+                poollength_seg_df.loc[last_idle_idx, 'stroke_count'] = stroke_count
+                poollength_seg_df.loc[last_idle_idx, 'avg_swolf'] = round(stroke_count + tail_seconds)
                 index_groups = [last_basic_idx, last_idle_idx]
                 # 安全起见，只有不存在多拆单圈错误才允许合并，由于案例20260805101200出现首空闲其实是独立单圈的情况
                 # 否则，给出组合信息，等待人工处理
@@ -2085,7 +2055,15 @@ def _validate_anomaly_rest_time(swim_session: Dict[str, Any],
                 middle_seconds = round(float(poollength_seg_df.loc[middle_indices, 'duration_seconds'].sum()), 2)
                 index_groups = []
                 need_human_merge = True
-                if len(middle_indices) == 1:
+                len_mid_idx = 0
+                for mid_idx in middle_indices:
+                    mid_idle_row = poollength_seg_df.loc[mid_idx]
+                    mid_stroke_count, _ = _count_event_strokes(events_df, mid_idle_row['start_time'], 
+                                                               mid_idle_row['end_time'])
+                    poollength_seg_df.loc[mid_idx, 'stroke_count'] = mid_stroke_count
+                    poollength_seg_df.loc[mid_idx, 'avg_swolf'] = round(mid_stroke_count + middle_seconds)
+                    len_mid_idx += 1
+                if len_mid_idx == 1:
                     """
                     只有一个中间空闲分段，这时可以进行处理，选择要合并的相邻左右的基本分段：
                     - 优先向后合并：
@@ -2098,8 +2076,6 @@ def _validate_anomaly_rest_time(swim_session: Dict[str, Any],
                     right_basic_idx = poollength_seg_df.index[poollength_seg_df.index > mid_idx][0]
                     # 优先向后合并
                     merge_idx = right_basic_idx
-                    count_idle_strokes_param = [events_df, poollength_seg_df.loc[mid_idx, 'start_time'], 
-                                                    poollength_seg_df.loc[merge_idx, 'end_time']]
                     # 比较左右基本分段时长，及是否超过阈值
                     left_basic_candidate = middle_merge_candidate[left_basic_idx]
                     right_basic_candidate = middle_merge_candidate[right_basic_idx]
@@ -2107,20 +2083,12 @@ def _validate_anomaly_rest_time(swim_session: Dict[str, Any],
                     if left_basic_candidate < right_basic_candidate and left_right_diff > EnvRestTimeConfig.MIDDLE_IDLE_BASIC_DIFF_THRESHOLD:
                         # 合并到前一个基本，空闲在后
                         merge_idx = left_basic_idx
-                        count_idle_strokes_param = [events_df, poollength_seg_df.loc[merge_idx, 'start_time'],
-                                                        poollength_seg_df.loc[mid_idx, 'end_time']]
-                    
-                    merge_stroke_count, _ = _count_idle_strokes(*count_idle_strokes_param)
-                    mid_stroke_count = merge_stroke_count - int(poollength_seg_df.loc[merge_idx, 'stroke_count'])
-                    if mid_stroke_count < 0:
-                        mid_stroke_count = 0
-                    poollength_seg_df.loc[mid_idx, 'stroke_count'] = mid_stroke_count
-                    poollength_seg_df.loc[mid_idx, 'avg_swolf'] = round(mid_stroke_count + middle_seconds)
                     index_groups = [mid_idx, merge_idx]
                     # 安全起见，只有不存在多拆单圈错误，或者存在多拆单圈错误但已修复时才允许合并
                     # 否则，给出组合信息，等待人工处理
                     # 但由于检查先于修复工作，所以只要存在多拆单圈错误，就需要人工处理，不存在判断是否已修正
                     need_human_merge = (RawParseAnomalyFlags.SPLIT_MERGE.value in anomaly_flags)
+
                 adjust_info['merge_groups'].append({'position':'middle', 'index_groups':index_groups, 
                                                     'need_human_merge':need_human_merge})
                 adjust_info['total_adjust_seconds'] += float(middle_seconds)
@@ -2142,3 +2110,67 @@ def _validate_anomaly_rest_time(swim_session: Dict[str, Any],
         segments_data = final_segments_df.to_dict(orient='records')
 
     return session_data, segments_data
+
+
+def _count_event_strokes(
+        event_df: pd.DataFrame, 
+        start_at: pd.Timestamp, 
+        end_at: pd.Timestamp, 
+        need_buffer=False,
+        need_first_timestamp=False
+    ) -> Tuple[int, Optional[pd.Timestamp]]:
+    """
+    计算事件分段内划水次数
+    """ 
+    if event_df.empty:
+        return 0, None
+
+    idle_end_with_buffer = end_at        
+    # 为了包容毫秒级误差，将结束时间延长 0.1 秒（100 毫秒）
+    if need_buffer:
+        idle_end_with_buffer = end_at + pd.Timedelta(milliseconds=100)
+    stroke_mask = (
+        (event_df['event_name'] == 'swimming') &
+        (event_df['event_type'] == 'stroke') &
+        (event_df['event_timestamp'].between(start_at, idle_end_with_buffer))
+    )
+
+    stroke_count = int(stroke_mask.sum())
+    stroke_event_timestamp = None
+    if stroke_count > 0:
+        idle_strokes_event_idx = 0 if need_first_timestamp else -1
+        idle_strokes_event_indices = event_df.index[stroke_mask].tolist() 
+        stroke_event_timestamp = event_df.at[idle_strokes_event_indices[idle_strokes_event_idx],
+                                            'event_timestamp']
+    return stroke_count, stroke_event_timestamp
+
+
+def _count_event_basic_strokes(event_data: list, timestamp_ranges: pd.DataFrame) -> list:
+    """
+    将游泳事件按指定拆分点切分窗口，统计每个窗口内的基本分段的 stroke 次数。
+
+    参数:
+        event_data: 事件数据
+        timestamp_ranges: 时间范围 DataFrame，包含拆分点的时间戳
+
+    返回:
+        stroke list
+    """
+    df = pd.DataFrame(event_data)
+    df['event_timestamp'] = pd.to_datetime(df['event_timestamp'])
+    strokes = []
+    if df.empty:
+        return strokes
+
+    strokes_df = df[(df['event_name'] == 'swimming') & (df['event_type'] == 'stroke')].copy()
+    times = strokes_df['event_timestamp'].values   # 假设已排序
+    # 确保 times 升序
+    if not np.all(times[:-1] <= times[1:]):
+        times.sort()
+
+    for row in timestamp_ranges.itertuples():
+        left = np.searchsorted(times, row.start_time, side='left')
+        right = np.searchsorted(times, row.end_time, side='right')
+        strokes.append(right - left)
+
+    return strokes
