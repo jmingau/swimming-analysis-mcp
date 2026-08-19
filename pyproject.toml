@@ -1,6 +1,6 @@
 [project]
 name = "swimming-analysis-mcp"
-version = "0.2.26"
+version = "0.2.27"
 authors = [
   { name = "Ming Au", email = "insectau@163.com" }
 ]

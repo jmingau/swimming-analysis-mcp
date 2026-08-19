@@ -550,7 +550,7 @@ class FactSwimSegmentAutoTransformer:
         df['end_time'] = pd.to_datetime(df['end_time'])
 
         # 按开始时间排序（空闲分段也需参与分组边界判定）
-        df = df.sort_values("start_time", kind="stable").reset_index(drop=True)
+        df = df.sort_values("end_time", kind="stable").reset_index(drop=True)
 
         # 使用累积和分组方式：
         #  空闲分段 = 分割点；is_idle.cumsum() 自然形成分组窗口
