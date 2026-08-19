@@ -1984,7 +1984,8 @@ def _validate_anomaly_rest_time(swim_session: Dict[str, Any],
             if stroke_count >= EnvRestTimeConfig.HEAD_IDLE_STROKE_LIMIT:
                 # 提升首空闲为休息异常的判断节点：存在划数
                 # 拆分原空闲池长分段，只需要拆分为两个新空闲分段就可以
-                event_start_time = events_df.at[0, 'event_timestamp']
+                lap_start_mask = (events_df['event_name'] == 'lap') & (events_df['event_type'] == 'start')
+                event_start_time = events_df.loc[lap_start_mask, 'event_timestamp'].iloc[0]
                 new_first_idle_duration = round((first_idle_stroke_timestamp - event_start_time).total_seconds(),1)
                 if new_first_idle_duration <= 0 or new_first_idle_duration >= EnvRestTimeConfig.HEAD_IDLE_DURATION_THRESHOLD:
                     index_groups = [poollength_seg_df.index[0], poollength_seg_df.index[1]]
@@ -2013,6 +2014,8 @@ def _validate_anomaly_rest_time(swim_session: Dict[str, Any],
                         'window_type': RawSegmentWindowTypeEnum.POOL_LENGTH.value,
                     }
                     tail_seconds = round(float(old_first_idle_row['duration_seconds'] - new_first_idle_duration),1)
+                    if tail_seconds < 0:
+                        tail_seconds = 0
                     # 取合并后的分段在event中的stroke数据，再计算出空闲分段要补充的划数
                     # 不直接使用stroke_count，因为担心基本分段有可能会在多出一个从空闲中取得的划数
                     end_time = new_first_idle_row['end_time']
