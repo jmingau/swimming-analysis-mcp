@@ -1695,6 +1695,10 @@ def _fix_anomaly_rest_time_wrong(swim_session: dict, swim_segment: list[dict],
     if not merge_groups:
         return session_data, swim_segment
 
+    # 定义 position 的优先级映射
+    priority = {'head': 0, 'middle': 1, 'tail': 2}
+    sorted_groups = sorted(merge_groups, key=lambda g: priority.get(g['position'], 99))
+
     segments_df = pd.DataFrame(swim_segment)
     segments_df = segments_df.replace({np.nan: None, pd.NaT: None})
     segments_df['start_time'] = pd.to_datetime(segments_df['start_time'])
@@ -1703,38 +1707,58 @@ def _fix_anomaly_rest_time_wrong(swim_session: dict, swim_segment: list[dict],
     # 先取池长分段
     poollength_seg_mask = (segments_df['window_type']==RawSegmentWindowTypeEnum.POOL_LENGTH.value)
     poollength_seg_df = segments_df[poollength_seg_mask].reset_index(drop=True)
-    segemtn_fixed_status = []
+    segment_fixed_status = True
     merged_segments = []
     merged_indexes = set()
     # 处理合并分段
-    for group in merge_groups:
+    _idx_offset = 0 # 索引偏移量
+    # 当出现合并，然后还存在人工处理的情况，需要更新索引信息
+    _ajust_info = {
+        'total_adjust_seconds': not_idle_time,
+        'merge_groups': []
+    }
+    for group in sorted_groups:
+        _position = group.get('position')
         need_human_merge = group['need_human_merge']
-        if need_human_merge:
-            segemtn_fixed_status.append(False)
-            continue
-        indexes = group['index_groups']
+        indexes = group.get('index_groups')
         # 扁平列表 → 嵌套列表（单组合并）
         if indexes and all([isinstance(m, (int, str)) for m in indexes]):
             _l = indexes.copy()
             indexes.clear()
             indexes.extend([_l])
-        for index_group in indexes:   
+        if need_human_merge:
+            _ajust_info['merge_groups'].append({
+                'position': _position,
+                'need_human_merge': need_human_merge,
+                'index_groups': [[(i - _idx_offset) if i>=_idx_offset else 0 for i in idx] for idx in indexes]
+            })
+            segment_fixed_status = False
+            continue
+        
+        for index_group in indexes:
+            if _position != 'tail':
+                # 更新索引偏移量，以指向正确的分段列表
+                _idx_offset += len(index_group) - 1
             merged_indexes.update(index_group)
             rows = poollength_seg_df.loc[index_group].to_dict(orient='records')
             merged_segments.append(combine_segment_rows(rows))
-        segemtn_fixed_status.append(True)
+        _ajust_info['merge_groups'].append({
+                        'position': _position,
+                        'need_human_merge': need_human_merge
+                    })
     # 重新组合池长分段，并重新排序
     segments = swim_segment.copy()
     if merged_segments:
         new_poollength_seg_df = pd.concat([poollength_seg_df.drop(merged_indexes),
                                             pd.DataFrame(merged_segments)])
-        new_poollength_seg_df = new_poollength_seg_df.sort_values(by=['start_time']).reset_index(drop=True)
+        new_poollength_seg_df = new_poollength_seg_df.sort_values(by=['end_time']).reset_index(drop=True)
         new_poollength_seg_df['segment_number'] = range(1, len(new_poollength_seg_df) + 1)
         non_poollength_df = segments_df[~poollength_seg_mask]
         final_segments_df = pd.concat([new_poollength_seg_df, non_poollength_df], ignore_index=True)
         final_segments_df = final_segments_df.replace({np.nan: None, pd.NaT: None})
         segments = final_segments_df.to_dict(orient='records')
-        session_data['anomaly_fixed_status'][anomaly_flag]['segment'] = all(segemtn_fixed_status)
+    session_data['anomaly_fixed_status'][anomaly_flag]['segment'] = segment_fixed_status
+    session_data['anomaly_fixed_status'][anomaly_flag]['adjust_info'] = _ajust_info
 
     return session_data, segments
 
@@ -1909,6 +1933,7 @@ def _validate_anomaly_rest_time(swim_session: Dict[str, Any],
                   {
                       'position': 'head' | 'middle' | 'tail',
                       'index_groups': [#0, #1] or [[#2, #3], [#4, #5]],  # 要合并的分段索引组合，池长分段索引从 0 开始（而segment_number是按1开始）
+                                                                        # [#0]，表示需要人工找出合并到的基本单圈
                       'need_human_merge': false,   # 是否需要人工合并，False 表示自动合并，True 表示需要人工合并
                   }
               ]
@@ -1930,7 +1955,7 @@ def _validate_anomaly_rest_time(swim_session: Dict[str, Any],
         RawParseTrainingFlags.REPETITION.value,
     ]:
         logger.warning(
-            "[%s] Validate anomaly data skipped: session_id=%s training_flag=%s not in [持续游, 热身活动, 放松活动, 间歇练习]",
+            "[%s] Validate anomaly rest_time skipped: session_id=%s training_flag=%s not in [持续游, 热身活动, 放松活动, 间歇练习]",
             generate_error_id(), swim_session.get('session_id'), training_flag
         )
         return swim_session, swim_segments
@@ -2095,6 +2120,7 @@ def _validate_anomaly_rest_time(swim_session: Dict[str, Any],
                 need_human_merge = True
                 len_mid_idx = 0
                 for mid_idx in middle_indices:
+                    index_groups.append([mid_idx])  # 只有空闲分段，需要人工查找要合并的基本分段
                     mid_idle_row = poollength_seg_df.loc[mid_idx]
                     mid_stroke_count, _ = _count_event_strokes(events_df, mid_idle_row['start_time'], 
                                                                mid_idle_row['end_time'])

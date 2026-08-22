@@ -9,23 +9,20 @@
 #   - drivers: named cloud driver definitions
 
 development:
-  active_driver: baiduyun
-  file_owner: swim_baidu
+  active_driver: local
+  file_owner: swim_local
   raw_file_layer_dir: data/raw_files
   sync:
     interval_seconds: 300
   drivers:
-    baiduyun:
-      type: baiduyun
-      module: swim_mcp.services.cloud.baiduyun
-      class: BaiduPanDriver
-      options:
-        remote_dir: /apps/swim_data/incoming
-        app_id: 250528
-        token_file: ./data/cache/baidu_pan_token.json
-        app_key: <your_app_key_here>
-        secret_key: <your_secret_key_here>
-        chunk_size: 100
+     local:
+       type: local
+       module: swim_mcp.services.cloud.local
+       class: LocalStorageDriver
+       options:
+         source_dir: data/uploads/incoming
+         archive_dir: data/uploads/archive
+         chunk_size: 100
 
 # production:
 #   active_driver: baiduyun
@@ -44,4 +41,17 @@ development:
 #         token_file: /var/lib/swim/.cache/baidu_pan_token.json
 #         app_key: ""
 #         secret_key: ""
+#         chunk_size: 100
+
+# Local directory example:
+#   active_driver: local
+#   raw_file_layer_dir: data/raw_files
+#   drivers:
+#     local:
+#       type: local
+#       module: swim_mcp.services.cloud.local
+#       class: LocalStorageDriver
+#       options:
+#         source_dir: /path/to/swim-data/incoming
+#         archive_dir: /path/to/swim-data/archive
 #         chunk_size: 100

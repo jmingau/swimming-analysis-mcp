@@ -27,6 +27,10 @@ from ..utils.metric_calculate import (
 )
 from ..db.utils import get_upsert_stmt
 from .file_parse_service import determine_equal_no_stroke_counts, combine_segment_rows
+from ..utils.logger import setup_logger
+
+
+logger = setup_logger(__name__, use_stderr=True)
 
 
 class FileConfirmService:
@@ -266,6 +270,7 @@ class FileConfirmService:
                         result["updated"] += 1
 
             except Exception as exc:
+                logger.exception(exc)
                 result["failed"].append({
                     "session_id": session_id,
                     "reason": str(exc)
@@ -289,15 +294,22 @@ class FileConfirmService:
         """
         格式处理参数confirmation，针对可能派生出来的字段
         """
+        # 处理异常标记修正选项
+        anomaly_corrections = self._normalize_anomaly_corrections(raw_session.anomaly_flags, item.get("anomaly_corrections"))
+        item["anomaly_corrections"] = anomaly_corrections
+        
         # 处理分段修正选项，以及连带做验证（如果存在的话）
         segment_corrections = self._normalize_segment_corrections(item.get("segment_corrections"))
         if segment_corrections:
+            # 分段修正是否会产生需要调整移动时间，只针对PoolLength及基本分段的修正
+            need_expand_moving_time = False
             _corrected_segment_ids = segment_corrections.get("segment_ids")
             raw_segments = self._load_segments(db_session, raw_session.session_id)
             raw_segments_by_id = {int(seg.get('segment_id')): seg for seg in raw_segments}
             _tmp_segment_ids = _corrected_segment_ids & set(raw_segments_by_id.keys())
             if _tmp_segment_ids != _corrected_segment_ids:
                 raise ValueError(f"分段修正选项中指定的分段 ID 不属于当前会话 `{raw_session.session_id}`：{_corrected_segment_ids - _tmp_segment_ids}")
+            
             if "update" in segment_corrections:
                 # 使用分段修正的更新信息，同步更新raw_segments，在同步之前还要对更新信息是否涉及派生字段
                 for seg_id, update_info in segment_corrections.get("update").items():
@@ -305,12 +317,40 @@ class FileConfirmService:
                                                                             update_info)
                     raw_segments_by_id[seg_id] = segment
                     segment_corrections['update'][seg_id] = updates
+                    if not need_expand_moving_time and (segment['segment_type'] == SegmentTypeEnum.BASIC.value 
+                                                   and 'duration_seconds' in update_info):
+                        need_expand_moving_time = True
+
+            merge_idle_durations = {}
             segment_corrections['raw_segments'] = list(raw_segments_by_id.values())
+            if "merge" in segment_corrections:
+                # 合并分段中包含空闲分段需要做派生调整移动时间 
+                for seg_groups in segment_corrections.get('merge'):
+                    for sid in seg_groups:
+                        seg = raw_segments_by_id[sid]
+                        if (seg.get('window_type') == RawSegmentWindowTypeEnum.POOL_LENGTH.value 
+                                and seg.get('segment_type') == SegmentTypeEnum.IDLE.value):
+                            need_expand_moving_time = True
+                            merge_idle_durations[sid] = seg.get('duration_seconds')
+
+            if "add" in segment_corrections:
+                for seg in segment_corrections.get('add'):
+                    seg['segment_id'] = 0  # 0 表示新增，因自增不包括0
+                    segment_corrections['raw_segments'].append(seg)
+                    if not need_expand_moving_time and (seg.get('window_type') == RawSegmentWindowTypeEnum.POOL_LENGTH.value 
+                                                   and seg.get('segment_type') == SegmentTypeEnum.BASIC.value):
+                        need_expand_moving_time = True
+                        
+            if need_expand_moving_time and item.get('moving_time') is None and item.get('rest_time') is None:
+                # 比较基本分段时长的和与会话的移动时间对比，绝对差值不超过0.5，则不用派生更新移动时间
+                seg_moving_time = sum([seg['duration_seconds'] 
+                                        for seg in segment_corrections['raw_segments']
+                                        if seg['segment_type'] == SegmentTypeEnum.BASIC.value])
+                merge_moving_time = sum(list(merge_idle_durations.values()))
+                moving_time_diff = abs(raw_session.moving_time - seg_moving_time - merge_moving_time)
+                if moving_time_diff >= 0.5:
+                    item['moving_time'] = seg_moving_time + merge_moving_time
         item["segment_corrections"] = segment_corrections
-        
-        # 处理异常标记修正选项
-        anomaly_corrections = self._normalize_anomaly_corrections(raw_session.anomaly_flags, item.get("anomaly_corrections"))
-        item["anomaly_corrections"] = anomaly_corrections
 
         if not self._should_recompute_session_derived_fields(item):
             return item

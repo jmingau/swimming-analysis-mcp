@@ -21,7 +21,11 @@ class CloudSyncResult:
     duplicate: bool | None = None
 
 
-def load_cloud_driver_from_config(driver_config: dict[str, Any], logger: Logger) -> BaseCloudStorageDriver:
+def load_cloud_driver_from_config(
+    driver_config: dict[str, Any],
+    logger: Logger,
+    raw_file_layer_dir: str | None = None,
+) -> BaseCloudStorageDriver:
     if not driver_config:
         raise ValueError("Missing cloud driver configuration")
 
@@ -56,6 +60,8 @@ def load_cloud_driver_from_config(driver_config: dict[str, Any], logger: Logger)
     if not isinstance(options, dict):
         raise ValueError("Cloud driver 'options' must be a mapping.")
 
+    if raw_file_layer_dir is not None:
+        options = {**options, "raw_file_layer_dir": raw_file_layer_dir}
     return driver_cls(options, logger)
 
 

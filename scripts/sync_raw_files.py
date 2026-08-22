@@ -130,11 +130,11 @@ def main(
             f"Cloud driver '{active_driver}' not found in config."
         )
 
-    driver = load_cloud_driver_from_config(driver_config, logger)
     raw_file_layer_dir = os.getenv(
         "RAW_FILE_LAYER_DIR",
         cloud_config.get("raw_file_layer_dir", str(Path.cwd() / "data" / "raw_files")),
     )
+    driver = load_cloud_driver_from_config(driver_config, logger, raw_file_layer_dir)
     file_owner = file_owner or cloud_config.get("file_owner") or "cloud-sync"
 
     if interval <= 0:
