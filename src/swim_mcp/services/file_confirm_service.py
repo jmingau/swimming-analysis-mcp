@@ -750,7 +750,7 @@ def _load_segments(db_session, session_id: str, ids: list=[]) -> list[dict]:
         segments = []
         conditions = [RawDataSwimSegment.session_id == session_id]
         if ids:
-            conditions.append(RawDataSwimSegment.id.in_(ids))
+            conditions.append(RawDataSwimSegment.segment_id.in_(ids))
         query_result = db_session.execute(
             select(RawDataSwimSegment).where(*conditions)
         ).scalars().all()
